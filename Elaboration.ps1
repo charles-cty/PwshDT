@@ -20,6 +20,7 @@ function Assert-Scope($term, $hole, $allowed) {
         }
         if ($keep.Length -lt $term.Kids.Length) {
             $term.Data.Solution = New-Hole $keep $term.Data.General $term.Data.Depth
+            $term.Data.Solution.Data.Small = $term.Data.Small
         }
         return
     }
@@ -51,6 +52,7 @@ function Resolve-Equation($left, $right) {
         $var = $left.Kids[$i]
         if ($var.Kind -eq 'Var') { $inverse[$var] = $left.Data.Locals[$i] }
     }
+    if ($right.Kind -eq 'Meta' -and $left.Data.Small) { $right.Data.Small = $true }
     $solution = $right.Copy(@{}, $false)
     Assert-Scope $solution $left $inverse
     $left.Data.Solution = $solution.Copy($inverse, $false)
@@ -148,6 +150,8 @@ function Expand-Case($term, $scope, $goal) {
     $major = Expand-Term $term.Kids[0] $scope
     $surface = $term.Data.Clone()
     $surface.Arms = $surface.Arms.Clone()
+    $head = Get-Head $major.Type
+    if ($head.Kind -eq 'Meta') { Resolve-Scrutinee $head $surface.Rows $term.Kids[0] }
     $plan = Get-Elimination $major.Type
     $family = $plan.Family
     $rule = [Recursor]@{ Family = $family.Data; Induct = $surface.Induct }
@@ -222,16 +226,22 @@ function Expand-Term($term, $scope, $goal = $null) {
             $count = if ($scheme) { $scheme.Levels.Length } else { $term.Data.Implicit }
             $holes = foreach ($i in 1..$count) {
                 $hole = New-Hole @($scope.Keys) $true
+                $hole.Data.Small = $fn.Kids[0].Data -eq 1
                 $fn = $fn.Open($hole)
                 $hole
             }
             $core = New-Application $ref $holes
-            $uses.Add(@{ Ref = $ref; Scope = $scope; Holes = @($holes); Scheme = $scheme; Call = $core })
+            $flex = @($holes.Where({ !$_.Data.Small }))
+            if ($flex.Length) {
+                $uses.Add(@{ Ref = $ref; Scope = $scope; Holes = $flex; Scheme = $scheme; Call = $core })
+            }
             $fn
         }
         Hole {
             if (!$goal) { throw 'Cannot infer a hole without an expected type' }
-            $core = New-Hole @($scope.Keys)
+            $small = $term.Data -eq 'implicit' -and $goal.Kind -eq 'Sort' -and $goal.Data -eq 1
+            $core = New-Hole @($scope.Keys) $small
+            $core.Data.Small = $small
             $goal
         }
         Rfl {
@@ -308,7 +318,7 @@ function Expand-Binding($term, $scope) {
         if ($cell.Solution -or $cell.Depth -lt $letDepth) { continue }
         $n = $value.Levels.Length + 1
         $var = New-Node Var "T$n"
-        $level = New-Level param "u$n"
+        $level = if ($cell.Small) { 1L } else { New-Level param "u$n" }
         $outer[$var] = New-Node Sort $level
         $cell.Solution = $var
         $value.Levels = @($level) + $value.Levels
@@ -341,7 +351,8 @@ function Expand-Core($term, $expected = $null, $scope = @{},
             $scheme = $use.Scheme
             if (($levels -ne 1).Count) {
                 $subst = @{}
-                for ($i = 0; $i -lt $levels.Length; $i++) { $subst[$scheme.Levels[$i]] = $levels[$i] }
+                $params = @($scheme.Levels -ne 1)
+                for ($i = 0; $i -lt $levels.Length; $i++) { $subst[$params[$i]] = $levels[$i] }
                 $op = $use.Call
                 while ($op.Kids[0].Kind -eq 'App') { $op = $op.Kids[0] }
                 $op.Kids[0] = Set-Levels ($scheme.Term.Copy($map, $true)) $subst
@@ -356,7 +367,7 @@ function Expand-Core($term, $expected = $null, $scope = @{},
     if ($schemes.Count) {
         $defaults = @{}
         foreach ($scheme in $schemes.Values) {
-            foreach ($level in $scheme.Levels) { $defaults[$level] = 1L }
+            foreach ($level in ($scheme.Levels -ne 1)) { $defaults[$level] = 1L }
         }
         $body = Set-Levels $body $defaults
     }

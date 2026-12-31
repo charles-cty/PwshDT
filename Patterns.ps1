@@ -42,6 +42,26 @@ function Read-Rows($arms, $columns, $names) {
     }
 }
 
+# A constructor determines the family of an unannotated argument.
+# Only ordinary ML parameters can be inferred without index constraints.
+function Resolve-Scrutinee($head, $rows, $column) {
+    foreach ($row in $rows) {
+        $test = $row.Tests[$column]
+        if (!$test) { continue }
+        $symbol = $world[$row.Names[$test[0].Extent.Text].Data].Parent
+        $info = $world[$symbol]
+        if ($symbol.Levels.Length -or $info.Arity -ne $info.Parameters.Length) { break }
+        $argsAt = foreach ($param in $info.Parameters) {
+            if ($param.Domain.Kind -ne 'Sort' -or $param.Domain.Data -ne 1) { throw 'Annotate the matched parameter' }
+            $hole = New-Hole $head.Kids $true
+            $hole.Data.Small = $true
+            $hole
+        }
+        Resolve-Equation $head (New-Application (New-Node Const $symbol) $argsAt)
+        break
+    }
+}
+
 # Specialize the rows for each constructor, preserving first-match order.
 # Defer the next split until the types of the fields are in scope.
 function Get-PatternArms($surface, $column, $plan) {

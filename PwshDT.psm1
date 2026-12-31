@@ -84,9 +84,12 @@ function Read-Binders($kind, $binders, $locals, $header = $null) {
             $type = New-Node Hole $null
         } else { throw 'Expected a typed binder (name type)' }
         $position++
-        Assert-Name $name
-        $locals[$name] = New-Node Var $name
-        @{ Variable = $locals[$name]; Domain = $type }
+        $var = New-Node Var $name
+        if ($name -ne '_' -or $kind -ne 'Lam') {
+            Assert-Name $name
+            $locals[$name] = $var
+        }
+        @{ Variable = $var; Domain = $type }
     }
 }
 
@@ -187,7 +190,7 @@ function Read-Name($name, $names, $explicit = $false) {
     if ($symbol.Data.Implicit) { $symbol = New-Node Auto $symbol.Data }
     elseif ($symbol.Data.Levels.Length) { $symbol = New-Node Poly $symbol.Data }
     for ($i = 0; $i -lt $names[$name].Data.Omitted; $i++) {
-        $symbol = New-Application $symbol (New-Node Hole $null)
+        $symbol = New-Application $symbol (New-Node Hole implicit)
     }
     $symbol
 }
@@ -266,7 +269,7 @@ function New-Literal($name, $fields, $names) {
     $ctor = Read-Name $name $names $true
     if ($ctor.Data.Levels.Length) { $ctor = New-Node Poly $ctor.Data }
     if ($ctor.Kind -notin 'Const','Poly' -or $world[$ctor.Data].Kind -ne 'Ctor') { throw "Expected constructor $name" }
-    $params = @(for ($i = 0; $i -lt $world[$ctor.Data].Offset; $i++) { New-Node Hole $null })
+    $params = @(for ($i = 0; $i -lt $world[$ctor.Data].Offset; $i++) { New-Node Hole implicit })
     if (!$fields.Length) { return New-Application $ctor $params }
     $tail = $fields[-1]
     for ($i = $fields.Length - 2; $i -ge 0; $i--) {
@@ -470,7 +473,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         }
         $body = New-Abstraction Lam $params $rhs
         $candidate = Expand-Core $body $goal -Generalize
-        $levels = @(Get-DeclaredLevels @($candidate.Term, $goal)) + $candidate.Levels
+        $levels = @(Get-DeclaredLevels @($candidate.Term, $goal)) + @($candidate.Levels -ne 1)
         $symbol = [Symbol]::new($name, $levels)
         $symbol.Implicit = $candidate.Levels.Length
         $symbol.Omitted = $header.Omitted

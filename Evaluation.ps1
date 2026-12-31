@@ -179,7 +179,8 @@ function Test-Shape($left, $right, $solve) {
     switch ($left.Kind) {
         Sort { return Test-Level $left.Data $right.Data }
         Const { return $left.Data -eq $right.Data }
-        { $_ -in 'App','Elim' } {
+        { $_ -in 'App','Elim','Meta' } {
+            if ($left.Kind -eq 'Meta' -and $left.Data -ne $right.Data) { return $false }
             if ($left.Kind -eq 'Elim' -and ($left.Data.Family -ne $right.Data.Family -or
                 $left.Data.Focus -ne $right.Data.Focus -or $left.Data.Induct -ne $right.Data.Induct)) { return $false }
             if ($left.Kids.Length -ne $right.Kids.Length) { return $false }

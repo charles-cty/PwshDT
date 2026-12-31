@@ -165,6 +165,21 @@ function Get-Instance($symbol, $levels) {
     $map[$symbol]
 }
 
+function Add-LevelConstraint($map, $symbol, $target, $level) {
+    while ($target -is [Level] -and $target.Op -eq 'succ') {
+        if ($level -is [Level] -and $level.Op -eq 'succ') { $level = $level.Left }
+        elseif ($level -isnot [Level] -and $level) { $level-- }
+        else { break }
+        $target = $target.Left
+    }
+    if ($target -is [Level] -and $target.Op -eq 'param') {
+        if ($map.ContainsKey($target) -and !(Test-Level $level $map[$target])) {
+            throw "Conflicting universe constraints for $symbol"
+        }
+        $map[$target] = $level
+    }
+}
+
 # Infer levels from arguments whose expected type is Sort u or Type u.
 # A compound constraint can be verified once the other arguments fix
 # its variables. The explicit (at f u ...) form resolves ambiguous uses.
@@ -204,19 +219,22 @@ function Select-Instance($head, $arguments, $scope, $goal) {
         } elseif ($unknown[$domain] -and $arg.Kind -notin 'Hole','Lam','Rfl') {
             $target = $unknown[$domain]
             $level = Get-Sort (Expand-Term $arg $scope).Type $scope
-        } else { continue }
-        while ($target -is [Level] -and $target.Op -eq 'succ') {
-            if ($level -is [Level] -and $level.Op -eq 'succ') { $level = $level.Left }
-            elseif ($level -isnot [Level] -and $level) { $level-- }
-            else { break }
-            $target = $target.Left
-        }
-        if ($target -is [Level] -and $target.Op -eq 'param') {
-            if ($map.ContainsKey($target) -and !(Test-Level $level $map[$target])) {
-                throw "Conflicting universe constraints for $symbol"
+        } elseif ($domain.Kind -eq 'App' -and $arg.Kind -notin 'Hole','Lam','Rfl' -and $unknown.Count) {
+            # For a parameter hidden inside List A, recover A's sort
+            # from the matching argument of the actual family instance.
+            $want = Get-Spine $domain
+            $have = Get-Spine (Get-Head (Expand-Term $arg $scope).Type)
+            if ($want.Head.Kind -ne 'Const' -or $have.Head.Kind -ne 'Const' -or
+                $want.Head.Data.Origin -ne $have.Head.Data.Origin) { continue }
+            for ($i = 0; $i -lt $want.Arguments.Length; $i++) {
+                $target = $unknown[$want.Arguments[$i]]
+                if ($target -and $i -lt $have.Arguments.Length) {
+                    Add-LevelConstraint $map $symbol $target (Get-Sort $have.Arguments[$i] $scope)
+                }
             }
-            $map[$target] = $level
-        }
+            continue
+        } else { continue }
+        Add-LevelConstraint $map $symbol $target $level
     }
     $levels = @(foreach ($param in $symbol.Levels) { $map[$param] ?? $param })
     Get-Instance $symbol $levels

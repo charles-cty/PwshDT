@@ -20,8 +20,13 @@ $values = Invoke-DT {
     run (& (explicit head) N Z (Cons Z 2 empty))
     let choose (implicit P (arr N Type)) (f (pi (x N) (P x))) : (P Z) = (f Z)
     run (choose S)
+
+    universe u
+    type Box (implicit A (Type u)) : (Type u) = { Mk (x A) : (Box A) }
+    let unpack (implicit A (Type u)) (b (Box A)) : A = (match b { Mk x => x })
+    run (unpack (Mk T))
 }
-if (($values -join ' ') -cne 'T Z F Z (S Z) (S (S Z)) (S Z)') { throw "Wrong ML instances $values" }
+if (($values -join ' ') -cne 'T Z F Z (S Z) (S (S Z)) (S Z) T') { throw "Wrong ML instances $values" }
 
 Assert-Rejected 'Type mismatch' {
     type N : Type = { Z : N }
@@ -83,8 +88,10 @@ $values = Invoke-DT {
     run (foldLeft add Z @(1,2))
     run (1 + 2 * 2)
     run (2 -lt 3)
-    run (let local x = x in ((local Z), (local true)))
+    run (let local x = (Some x) in ((local Z), (local true)))
 }
-if (($values -join ' ') -cne '(Some (S (S (S Z)))) (S (S (S Z))) (S (S (S (S (S Z))))) true (Pair Z true)') {
-    throw "Wrong prelude results $values"
-}
+$expected = @(
+    '(Some (S (S (S Z))))', '(S (S (S Z)))', '(S (S (S (S (S Z)))))'
+    'true', '(Pair (Some Z) (Some true))'
+)
+if (($values -join ' ') -cne ($expected -join ' ')) { throw "Wrong prelude results $values" }

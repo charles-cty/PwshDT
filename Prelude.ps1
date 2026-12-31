@@ -33,18 +33,15 @@ $prelude = {
     })
     let gt (n Nat) (m Nat) = (lt m n)
 
-    let head (implicit A Type) (xs (List A)) : (Option A) = (match xs {
-        Nil => None
-        Cons x _ => (Some x)
+    let head xs = (match xs { Nil => None; Cons x _ => (Some x) })
+    let rec map f xs = (match xs {
+        Nil => Nil
+        Cons x tail => (Cons (f x) (map f tail))
     })
-    let rec map (implicit A Type) (implicit B Type) (f (arr A B)) (xs (List A)) : (List B) = (
-        match xs { Nil => Nil; Cons x tail => (Cons (f x) (map f tail)) }
-    )
-    let rec foldLeft (implicit A Type) (implicit B Type) (f (arr B A B)) (z B) (xs (List A)) : B = (
-        match xs { Nil => z; Cons x tail => (foldLeft f (f z x) tail) }
-    )
-    let length (implicit A Type) (xs (List A)) : Nat = (foldLeft (fn n x => (S n)) Z xs)
-    let reverse (implicit A Type) (xs (List A)) : (List A) = (
-        foldLeft (fn ys x => (Cons x ys)) Nil xs
-    )
+    let rec foldLeft f z xs = (match xs {
+        Nil => z
+        Cons x tail => (foldLeft f (f z x) tail)
+    })
+    let length xs = (foldLeft (fn n _ => (S n)) Z xs)
+    let reverse xs = (foldLeft (fn ys x => (Cons x ys)) Nil xs)
 }

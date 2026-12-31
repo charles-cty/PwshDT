@@ -37,6 +37,7 @@ class Hole {
     [object] $Solution
     [bool] $General
     [int] $Depth
+    [bool] $Small             # Constrained to Type by a data parameter
 }
 
 class Recursor {
