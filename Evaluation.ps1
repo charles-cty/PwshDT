@@ -33,10 +33,8 @@ function Invoke-Eliminator($rule, $major, $minors) {
         return New-Node Elim $rule (@($major) + $minors)
     }
     $ctor = $case.Branches[$world[$app.Head.Data].Tag]
-    $start = $group.Length
-    for ($i = 0; $i -lt $rule.Focus; $i++) { $start += $group[$i].Branches.Length }
-    $branch = $minors[$start + $ctor.Tag]
-    for ($i = $ctor.Offset; $i -lt $ctor.Arity; $i++) {
+    $branch = $minors[$group.Length + $ctor.Number]
+    for ($i = $ctor.Offset; $i -lt $ctor.Binders.Length; $i++) {
         $branch = Apply-Value $branch $app.Arguments[$i]
     }
     if ($rule.Induct) {
@@ -47,12 +45,10 @@ function Invoke-Eliminator($rule, $major, $minors) {
             else {
                 # Delay descent until the branch supplies all function arguments.
                 $env = @{}
-                $type = $ctor.Type
-                foreach ($arg in $app.Arguments) {
-                    $env[$type.Data] = $arg
-                    $type = $type.Kids[1]
+                for ($i = 0; $i -lt $ctor.Binders.Length; $i++) {
+                    $env[$ctor.Binders[$i].Variable] = $app.Arguments[$i]
                 }
-                $field = (Get-Telescope $ctor.Type).Binders[$ctor.Offset + $rec.Index]
+                $field = $ctor.Binders[$ctor.Offset + $rec.Index]
                 $path = Get-Telescope (ConvertTo-Term (Get-Value $field.Domain $env))
                 $call = New-Node Var recur
                 $env[$call] = New-Node Recur $next $minors

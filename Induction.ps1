@@ -41,6 +41,7 @@ $values = Invoke-DT {
     let firstN = (first N (Join N (Single N (Leaf N Z))))
     let ok : (Eq N firstN Z) = { rfl }
     run firstN
+    run (fold (Single N (Leaf N 1)) N { Single t ih => ih; Join f ih => ih; Leaf x => x })
     type List (A Type) : Type = { Nil : (List A); Cons (x A) (xs (List A)) : (List A) }
     type Tree : Type = { Node (xs (List Tree)) : Tree }
     let tip = (Node (Nil Tree))
@@ -53,7 +54,7 @@ $values = Invoke-DT {
     let same : (Eq Tree (copy t) t) = { rfl }
     run (copy t)
 }
-if (($values -join ' ') -cne 'Z (Node (Cons (Node Nil) Nil))') { throw 'Wrong mutual or nested fold' }
+if (($values -join ' ') -cne 'Z (S Z) (Node (Cons (Node Nil) Nil))') { throw 'Wrong mutual or nested fold' }
 
 Assert-Rejected 'strictly positive' {
     mutual { type A : Type = { Mk (f (arr B A)) : A }; type B : Type = { C (a A) : B } }

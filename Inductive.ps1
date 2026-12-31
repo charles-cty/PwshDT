@@ -1,19 +1,13 @@
 # A mutual block shares parameters. A nested family such as List (Tree A)
 # adds another motive, obtained by specializing its checked constructors.
-function Test-Occurrence($type, $block) {
-    foreach ($item in $block) {
-        if ($type.Mentions($item.Family.Data)) { return $true }
-    }
-    $false
-}
-
 function Complete-Block($block) {
     if (!$block.Length) { throw 'Empty mutual block' }
-    foreach ($item in $block) { Read-Constructors $item.Family $item.Constructors $block }
+    $symbols = [Symbol[]]$block.ForEach({ $_.Family.Data })
+    foreach ($item in $block) { Read-Constructors $item.Family $item.Constructors $symbols }
     foreach ($item in $block) {
         $info = $world[$item.Family.Data]
         $info.Block = $block
-        $info.Group = @(Get-Group $item $block)
+        $info.Group = @(Get-Group $item.Family.Data $symbols)
     }
     foreach ($item in $block) {
         $info = $world[$item.Family.Data]
@@ -22,13 +16,14 @@ function Complete-Block($block) {
     }
 }
 
-function Get-Group($root, $block) {
-    $info = $world[$root.Family.Data]
+function Get-Group($root, $symbols) {
+    $info = $world[$root]
     $params = @($info.Parameters.ForEach('Variable'))
     $scope = $info.Scope
-    $queue = [Collections.Generic.List[object]]::new()
-    foreach ($item in (@($root) + @($block | Where-Object { $_ -ne $root }))) {
-        $other = $world[$item.Family.Data]
+    # Insertion order gives each family a stable motive index.
+    $queue = [ordered]@{}
+    foreach ($symbol in (@($root) + ($symbols -ne $root))) {
+        $other = $world[$symbol]
         if (!(Test-Level $info.Sort $other.Sort) -or $other.Parameters.Length -ne $params.Length) {
             throw 'Mutual families must share their parameters and sort'
         }
@@ -37,33 +32,40 @@ function Get-Group($root, $block) {
             Assert-Equal $param.Domain $type.Kids[0]
             $type = $type.Open($param.Variable)
         }
-        $queue.Add(@{ Family = $item.Family; Params = $params; Constructors = $other.Pending })
+        $queue.Add($symbol, @{ Family = New-Node Const $symbol; Params = $params; Index = $queue.Count })
     }
+    $start = 0
     for ($owner = 0; $owner -lt $queue.Count; $owner++) {
         $case = $queue[$owner]
-        $case.Branches = @(foreach ($ctor in $case.Constructors) {
+        $case.Start = $start
+        $family = $world[$case.Family.Data]
+        $constructors = $family.Constructors ?? $family.Pending
+        $case.Branches = @(foreach ($ctor in $constructors) {
             $tel = Get-Telescope $ctor.Type $case.Params
-            if ($owner -ge $block.Length) { Assert-Indices (Get-Spine $tel.Tail) $ctor.Offset $block }
+            if ($owner -ge $symbols.Length) { Assert-Indices (Get-Spine $tel.Tail) $ctor.Offset $symbols }
             $branch = $ctor.Clone()
             $branch.Owner = $owner
+            # Tags are local to a family. Numbers select arms across the whole group.
+            $branch.Number = $start + $ctor.Tag
             $branch.Recursive = @()
             for ($i = 0; $i -lt $tel.Binders.Length; $i++) {
                 $field = $tel.Binders[$i].Domain
-                if (!(Test-Occurrence $field $block)) { continue }
+                if (!$field.Mentions($symbols)) { continue }
                 $path = Get-Telescope $field
                 foreach ($arg in $path.Binders) {
-                    if (Test-Occurrence $arg.Domain $block) { throw 'Expected a strictly positive field' }
+                    if ($arg.Domain.Mentions($symbols)) { throw 'Expected a strictly positive field' }
                 }
-                $target = Find-Target $path.Tail $queue $params $block $scope
+                $target = Find-Target $path.Tail $queue $params $symbols $scope
                 $branch.Recursive += @{ Index = $i; Target = $target; Function = $path.Binders.Length -gt 0 }
             }
             $branch
         })
+        $start += $case.Branches.Length
         $case
     }
 }
 
-function Find-Target($type, $queue, $params, $block, $scope) {
+function Find-Target($type, $queue, $params, $symbols, $scope) {
     $app = Get-Spine $type
     $head = $app.Head
     if ($head.Kind -ne 'Const' -or $world[$head.Data].Kind -ne 'Family') {
@@ -71,27 +73,23 @@ function Find-Target($type, $queue, $params, $block, $scope) {
     }
     $target = $world[$head.Data]
     if ($null -eq $target.Constructors) {
-        Assert-FamilyUse $head $params $type $block
-        for ($i = 0; $i -lt $block.Length; $i++) {
-            if ($queue[$i].Family.Data -eq $head.Data) { return $i }
-        }
-        throw 'Unexpected pending family'
+        Assert-FamilyUse $head $params $type $symbols
+        if (!$queue.Contains($head.Data)) { throw 'Unexpected pending family' }
+        return $queue[$head.Data].Index
     }
     # The container parameters may use the block parameters. Indices
     # may vary with earlier fields but cannot contain recursive types.
-    if (!$target.Sort -or !$world[$block[0].Family.Data].Sort) { throw 'Expected nested data' }
+    if (!$target.Sort -or !$world[$symbols[0]].Sort) { throw 'Expected nested data' }
     $fixed = @($app.Arguments | Select-Object -First $target.Parameters.Length)
-    Assert-Indices $app $fixed.Length $block
+    Assert-Indices $app $fixed.Length $symbols
     $prefix = New-Application $head $fixed
     $null = Get-TermType $prefix $scope
-    for ($i = 0; $i -lt $queue.Count; $i++) {
-        $case = $queue[$i]
-        if ($case.Family.Data -ne $head.Data) { continue }
-        Assert-Equal (New-Application $head $case.Params) $prefix
-        return $i
+    if ($queue.Contains($head.Data)) {
+        Assert-Equal (New-Application $head $queue[$head.Data].Params) $prefix
+    } else {
+        $queue.Add($head.Data, @{ Family = $head; Params = $fixed; Index = $queue.Count })
     }
-    $queue.Add(@{ Family = $head; Params = $fixed; Constructors = $target.Constructors })
-    $queue.Count - 1
+    $queue[$head.Data].Index
 }
 
 # Core layout is major, motives, branches. A recursive call changes
@@ -112,23 +110,14 @@ function Get-Plan($plan, $rule, $first = $null) {
     }
     $map = @{}
     for ($i = 0; $i -lt $root.Parameters.Length; $i++) { $map[$root.Parameters[$i].Variable] = $params[$i] }
-    $plan.Branches = @()
-    $plan.Cases = @(for ($i = 0; $i -lt $group.Length; $i++) {
-        $item = $group[$i]
+    $plan.Branches = @(foreach ($item in $group) { $item.Branches })
+    $plan.Cases = @(foreach ($item in $group) {
         $argsAt = @(foreach ($arg in $item.Params) { $arg.Copy($map, $false) })
-        $case = if ($i -eq $rule.Focus) {
+        $case = if ($item.Index -eq $rule.Focus) {
             Assert-Equal (New-Application $item.Family $argsAt) (New-Application $plan.Family $plan.Params)
             $plan.Clone()
-        } else {
-            Get-Case $item.Family $argsAt
-        }
-        $case.Index = $i
-        $case.Start = $plan.Branches.Length
-        foreach ($ctor in $item.Branches) {
-            $branch = $ctor.Clone()
-            $branch.Position = 1 + $group.Length + $plan.Branches.Length
-            $plan.Branches += $branch
-        }
+        } else { Get-Case $item.Family $argsAt }
+        $case.Start = $item.Start
         $case
     })
     $plan

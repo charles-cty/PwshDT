@@ -19,6 +19,7 @@ class Symbol {
     [string] $Name
     [object[]] $Levels
     [Symbol] $Origin
+    [int] $Implicit
 
     Symbol($name, $levels) {
         $this.Name = $name
@@ -60,10 +61,10 @@ class Term {
 
     [bool] Binds() { return $this.Kind -in 'Lam','Pi','Let' }
 
-    [bool] Mentions([Symbol] $symbol) {
-        if ($this.Kind -eq 'Const') { return $this.Data -eq $symbol }
+    [bool] Mentions([Symbol[]] $symbols) {
+        if ($this.Kind -eq 'Const') { return $this.Data -in $symbols }
         foreach ($child in $this.Kids) {
-            if ($child.Mentions($symbol)) { return $true }
+            if ($child.Mentions($symbols)) { return $true }
         }
         return $false
     }

@@ -84,11 +84,10 @@ class Emitter {
         if ($this.Globals[$sym]) { return $this.Globals[$sym] }
         $decl = $this.World[$sym]
         if ($decl.Kind -eq 'Ctor') {
-            $binders = (Get-Telescope $decl.Type).Binders
             $fields = @(for ($i = 0; $i -lt $decl.Fields.Length; $i++) {
-                if ($decl.Fields[$i] -ge 0) { $binders[$decl.Offset + $i].Variable }
+                if ($decl.Fields[$i] -ge 0) { $decl.Binders[$decl.Offset + $i].Variable }
             })
-            $body = New-Abstraction Lam $binders (New-Node Pack $decl $fields)
+            $body = New-Abstraction Lam $decl.Binders (New-Node Pack $decl $fields)
             $method = $this.Compile($body, @{}, $null)
         } else { $method = $this.Compile($decl.Body, $decl.Erase, $null) }
         $field = $this.Program.DefineField($method.Name, [object], 'Private,Static,InitOnly')
@@ -176,11 +175,6 @@ class Emitter {
         }
     }
 
-    [void] Unreachable([ILGenerator] $il) {
-        $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
-        $il.Emit([OpCodes]::Throw)
-    }
-
     [void] Field([ILGenerator] $il, [int] $index) {
         if ($index -lt 0) {
             $il.Emit([OpCodes]::Ldnull)
@@ -208,7 +202,8 @@ class Emitter {
         $il.Emit([OpCodes]::Castclass, [DtValue])
         $il.Emit([OpCodes]::Callvirt, [DtValue].GetProperty('Tag').GetMethod)
         $il.Emit([OpCodes]::Switch, $labels)
-        $this.Unreachable($il)
+        $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
+        $il.Emit([OpCodes]::Throw)
         foreach ($branch in $ctors) {
             $il.MarkLabel($labels[$branch.Tag])
             foreach ($var in $branch.Slots.Keys) {

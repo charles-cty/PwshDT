@@ -58,11 +58,9 @@ function Resolve-Equation($left, $right) {
 function Expand-Reflexivity($goal) {
     if (!$goal) { throw 'rfl needs an equality goal' }
     $plan = Get-Elimination $goal
-    $ctors = $plan.Info.Constructors
     $n = $plan.Params.Length
-    if ($plan.Info.Sort -or !$n -or $plan.Info.Arity -ne $n + 1 -or
-        $ctors.Length -ne 1 -or $ctors[0].Arity -ne $n) { throw 'Expected an equality family' }
-    $ctor = $ctors[0]
+    if (!$plan.Info.K -or !$n -or $plan.Info.Arity -ne $n + 1) { throw 'Expected an equality family' }
+    $ctor = $plan.Info.Constructors[0]
     $tel = Get-Telescope $ctor.Type
     if ($tel.Tail.Kids[1] -ne $tel.Binders[-1].Variable) { throw 'Expected a reflexive constructor' }
     New-Application $ctor.Ref $plan.Params
@@ -112,20 +110,16 @@ function Get-RefinedGoal($plan, $goal, $major, $scope) {
 }
 
 function New-MissingBranch($ctor, $target, $scope) {
-    $fields = @()
-    for ($i = $ctor.Offset; $i -lt $ctor.Arity; $i++) {
-        $fields += @{ Variable = $target.Data; Domain = $target.Kids[0] }
-        $scope = Add-Local $scope $target.Data $target.Kids[0]
-        $target = $target.Kids[1]
-    }
-    $result = Get-Head $target
+    $tel = Get-Telescope $target
+    foreach ($field in $tel.Binders) { $scope = Add-Local $scope $field.Variable $field.Domain }
+    $result = Get-Head $tel.Tail
     # A reachable branch might itself return A -> A. Only synthesize
     # identity when reduction selected our own disjoint constructor arm.
     if ($result.Kind -ne 'Pi' -or $result.Data.Data -ne $absurd) {
         throw "Incomplete branches for $($ctor.Parent)"
     }
     $id = New-Node Lam $result.Data @($result.Kids[0], $result.Data)
-    New-Abstraction Lam $fields $id
+    New-Abstraction Lam $tel.Binders $id
 }
 
 function Expand-Case($term, $scope, $goal) {
@@ -144,13 +138,14 @@ function Expand-Case($term, $scope, $goal) {
         if ($name -cnotin $names) { throw "Unexpected branch $name" }
     }
     $body = $term.Kids[1]
+    if ($surface.Constant) {
+        $result = if ($body.Kind -eq 'Hole') { $goal } else { (Expand-Term $body $scope).Term }
+        if (!$result) { throw 'Supply a result type for this match' }
+        if ($refine) { $result = Get-RefinedGoal $plan $result $major.Term $scope }
+    }
     $motives = @(foreach ($case in $plan.Cases) {
-        if ($surface.Constant) {
-            $result = if ($body.Kind -eq 'Hole') { $goal } else { (Expand-Term $body $scope).Term }
-            if (!$result) { throw 'Supply a result type for this match' }
-            if ($refine) { $result = Get-RefinedGoal $plan $result $major.Term $scope }
-            New-Abstraction Lam $case.Binders $result
-        } else {
+        if ($surface.Constant) { New-Abstraction Lam $case.Binders $result }
+        else {
             if ($surface.Motives) { $body = $surface.Motives[$case.Family.Data.Name] }
             if (!$body) { throw "Missing motive for $($case.Family)" }
             $expected = New-Abstraction Pi $case.Binders (New-Hole @())
@@ -161,8 +156,7 @@ function Expand-Case($term, $scope, $goal) {
         $arm = $surface.Arms[$ctor.Ref.Data.Name]
         $target = Get-BranchType $ctor $plan $motives $rule.Induct
         if ($arm) { (Expand-Term $arm $scope $target).Term }
-        elseif ($missing) { New-MissingBranch $ctor $target $scope }
-        else { throw "Expected branch $($ctor.Ref)" }
+        else { New-MissingBranch $ctor $target $scope }
     })
     $core = New-Node Elim $rule (@($major.Term) + $motives + $branches)
     $result = Get-MotiveResult $motives[0] $plan.Params.Length $plan.Type $major.Term
@@ -184,7 +178,7 @@ function Expand-Term($term, $scope, $goal = $null) {
         Auto {
             $ref = New-Node Const $term.Data
             $fn = $world[$term.Data].Type
-            $holes = foreach ($i in 1..$templates[$term.Data]) {
+            $holes = foreach ($i in 1..$term.Data.Implicit) {
                 $hole = New-Hole @($scope.Keys) $true
                 $fn = $fn.Open($hole)
                 $hole
@@ -261,12 +255,6 @@ function Get-TypeHoles($term) {
     foreach ($part in $term.Kids) { Get-TypeHoles $part }
 }
 
-function Get-DeclaredLevels($term, $goal = $null) {
-    $free = @(Get-FreeLevels $term)
-    if ($goal) { $free += @(Get-FreeLevels $goal) }
-    foreach ($param in $universes.Values) { if ($param -in $free) { $param } }
-}
-
 # Return a candidate only. The kernel derives its type from the sealed term.
 function Expand-Core($term, $expected = $null, $scope = @{},
                      [switch] $Generalize, [switch] $AsType) {
@@ -297,5 +285,5 @@ function Expand-Core($term, $expected = $null, $scope = @{},
         foreach ($hole in $use.Holes) { $argsAt += Get-Sort ($hole.Copy($map, $true)) $locals }
         $map[$use.Ref] = Get-Instance $use.Ref.Data $argsAt
     }
-    @{ Term = $body.Copy($map, $true); Implicit = $outer.Count; Levels = $levels }
+    @{ Term = $body.Copy($map, $true); Levels = $levels }
 }

@@ -154,11 +154,9 @@ function Read-Name($name, $names, $explicit = $false) {
     }
     $symbol = $names[$name]
     if (!$symbol) { throw "Unknown name $name" }
-    if ($symbol.Kind -ne 'Const') { return $symbol }
-    if (!$explicit -and $templates[$symbol.Data]) { return New-Node Auto $symbol.Data }
-    if (!$explicit -and $symbol.Data.Levels.Length) {
-        return New-Node Poly $symbol.Data
-    }
+    if ($explicit -or $symbol.Kind -ne 'Const') { return $symbol }
+    if ($symbol.Data.Implicit) { return New-Node Auto $symbol.Data }
+    if ($symbol.Data.Levels.Length) { return New-Node Poly $symbol.Data }
     $symbol
 }
 
@@ -303,11 +301,11 @@ function Add-Families($names, $lines) {
             @{ Name = $line[0].Extent.Text; Type = (Expand-Core $type -scope $info.Scope).Term }
         })
     }
-    $free = @(foreach ($item in $block) {
-        Get-FreeLevels $world[$item.Family.Data].Type
-        foreach ($ctor in $item.Constructors) { Get-FreeLevels $ctor.Type }
-    })
-    $levels = @($universes.Values.Where({ $_ -in $free }))
+    $types = foreach ($item in $block) {
+        $world[$item.Family.Data].Type
+        $item.Constructors.ForEach('Type')
+    }
+    $levels = @(Get-DeclaredLevels $types)
     foreach ($item in $block) { $item.Family.Data.Levels = $levels }
     Complete-Block $block
     foreach ($item in $block) {
@@ -327,7 +325,6 @@ function Read-Program([scriptblock] $Program, $world) {
     }
     $scope = @{}
     $definitions = @{}
-    $templates = @{}
     $universes = [ordered]@{}
     $names = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Source $Program.Ast)) {
@@ -379,13 +376,10 @@ function Read-Program([scriptblock] $Program, $world) {
         }
         $body = New-Abstraction Lam $params (Read-Expression $line[-1] $locals)
         $candidate = Expand-Core $body $goal -Generalize
-        $levels = @(Get-DeclaredLevels $candidate.Term $goal) + $candidate.Levels
+        $levels = @(Get-DeclaredLevels @($candidate.Term, $goal)) + $candidate.Levels
         $symbol = [Symbol]::new($name, $levels)
-        $ref = Add-Definition $symbol $candidate.Term $goal
-        if ($candidate.Implicit) {
-            $templates[$symbol] = $candidate.Implicit
-        }
-        $names.Add($name, $ref)
+        $symbol.Implicit = $candidate.Levels.Length
+        $names.Add($name, (Add-Definition $symbol $candidate.Term $goal))
     }
     return ,$entries
 }

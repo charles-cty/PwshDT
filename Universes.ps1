@@ -87,6 +87,12 @@ function Read-Level($node) {
     throw "Invalid universe $node"
 }
 
+function Get-DeclaredLevels($terms) {
+    if (!$universes.Count) { return }
+    $free = @(foreach ($term in $terms) { if ($term) { Get-FreeLevels $term } })
+    $universes.Values.Where({ $_ -in $free })
+}
+
 function Get-FreeLevels($term) {
     if ($term.Kind -eq 'Sort') { Get-Parameters $term.Data }
     if ($term.Kind -eq 'Const') {
@@ -154,12 +160,6 @@ function Get-Instance($symbol, $levels) {
         })
     }
     Complete-Block $block
-    foreach ($item in $block) {
-        $original = $world[$item.Family.Data.Origin]
-        foreach ($ctor in $world[$item.Family.Data].Constructors) {
-            $ctor.Ref.Data.Origin = $original.Constructors[$ctor.Tag].Ref.Data
-        }
-    }
     $map[$symbol]
 }
 
