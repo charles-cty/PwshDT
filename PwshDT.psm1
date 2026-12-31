@@ -124,14 +124,16 @@ function Read-Case($words, $names) {
     $motive = New-Node Hole $null
     $info = @{
         Constant = $true
-        Induct = $words[0].Extent.Text -ceq 'fold'
-        Refine = $words[0].Extent.Text -ceq 'refine'
+        Induct = $words[0].Extent.Text -cin 'fold','induction'
+        Refine = $words[0].Extent.Text -cin 'refine','cases','induction'
+        Open = $words.Count -eq 2 -and $words[0].Extent.Text -cin 'cases','induction'
         Motives = $null
         Rows = $null
         Rec = $null
         Root = $true
         Arms = [hashtable]::new([StringComparer]::Ordinal)
     }
+    if ($info.Open) { return New-Node Case $info @($values[0], $motive) }
     if ($words.Count -eq 4) {
         $result = $words[2]
         if ($result -is [ParenExpressionAst] -and $result.Pipeline.PipelineElements[0] -is [CommandAst] -and
@@ -175,7 +177,10 @@ function Read-Name($name, $names, $explicit = $false) {
     switch -CaseSensitive ($name) {
         Prop { return New-Node Sort 0L }
         Type { return New-Node Sort 1L }
-        _ { return New-Node Hole $null }
+        _ {
+            if ($refining) { return New-Node Goal $names.Clone() }
+            return New-Node Hole $null
+        }
     }
     $symbol = $names[$name]
     if (!$symbol) { throw "Unknown name $name" }
@@ -363,6 +368,8 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
     $sites = @{}
+    $refining = $false
+    $scripts = $null
     $entries = [Collections.Generic.List[object]]::new()
     trap {
         $where = $site.Current

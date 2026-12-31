@@ -29,10 +29,26 @@ function Start-Choice($branches, $commit = $false) {
     }
 }
 
+# Apply just enough arguments to leave the target telescope. Unification
+# can solve earlier arguments, including the indices of later premises.
+function Expand-Application($term) {
+    $fn = Expand-Term $term $scope
+    $type = Get-Head $fn.Type
+    $result = $fn.Term
+    $count = (Get-Telescope $type).Binders.Length - (Get-Telescope (Get-Head $target)).Binders.Length
+    for ($i = 0; $i -lt $count; $i++) {
+        $arg = New-Goal $type.Kids[0] $scope $names
+        $result = New-Application $result $arg
+        $type = $type.Open($arg)
+    }
+    Assert-Equal $type $target -Solve
+    $result
+}
+
 function Invoke-Step($step) {
     $words = $step.Words
     $site.Current = $words[0].Extent
-    $op = $site.Current.Text
+    $op = $step['Action'] ?? $site.Current.Text
     $n = $words.Count - 1
     $goals = @($state.Goals.Where({ !$_.Hole.Data.Solution }))
     $state.Goals = $goals
@@ -72,8 +88,36 @@ function Invoke-Step($step) {
     $names = $current.Names.Clone()
     $target = $current.Target
     $pending = [Collections.Generic.List[object]]::new()
+    if ($op -cin 'assumption','constructor') {
+        if ($n) { throw "Unexpected argument to $op" }
+        $candidates = if ($op -eq 'assumption') {
+            $locals = @($scope.Keys)
+            [array]::Reverse($locals)
+            $locals
+        } else {
+            $plan = Get-Elimination $target
+            foreach ($ctor in $plan.Info.Constructors) { New-Application $ctor.Ref $plan.Params }
+        }
+        $action = $op -eq 'assumption' ? 'exact' : 'apply'
+        $branches = @(foreach ($candidate in $candidates) {
+            @{ Steps = @(@{ Op = 'Call'; Words = @($words[0], $candidate); Action = $action }) }
+        })
+        return Start-Choice $branches $true
+    }
     $proof = switch -CaseSensitive ($op) {
         fail { throw [ProofFailure]::new('Tactic failed') }
+        intros {
+            if ($n) {
+                for ($i = $n; $i -gt 0; $i--) {
+                    $intro = @{ Op = 'Call'; Action = 'intro'; Words = @($words[0], $words[$i]) }
+                    $state.Work = @($intro) + $state.Work
+                }
+                return
+            }
+            if ((Get-Head $target).Kind -ne 'Pi') { return }
+            $state.Work = @(@{ Op = 'Call'; Action = 'intro'; Words = $words }, $step) + $state.Work
+            return
+        }
         intro {
             if ($n -gt 1) { throw 'Expected intro or intro name' }
             $pi = Get-Head $target
@@ -98,9 +142,22 @@ function Invoke-Step($step) {
             $next = New-Goal ($pi.Open($x)) (Add-Local $scope $x $domain) $names
             New-Node Lam $x @($domain, $next)
         }
-        exact {
-            if ($n -ne 1) { throw 'Expected exact term' }
-            (Expand-Term (Read-Expression $words[1] $names) $scope $target).Term
+        { $_ -cin 'exact','apply','refine' } {
+            if ($n -ne 1) { throw "Expected $op term" }
+            $refining = $op -eq 'refine'
+            $term = Read-Expression $words[1] $names
+            if ($term.Kind -eq 'Goal') { return }
+            if ($term.Kind -eq 'Hole') { throw [ProofFailure]::new('Unsolved hole') }
+            if ($op -eq 'apply') { Expand-Application $term }
+            else { (Expand-Term $term $scope $target).Term }
+        }
+        { $_ -cin 'cases','induction' } {
+            if (!$n) { throw "Expected a term for $op" }
+            $case = Read-Case $words $names
+            $scripts = [Collections.Generic.List[object]]::new()
+            $result = Expand-Term $case $scope $target
+            $state.Work = $scripts.ToArray() + $state.Work
+            $result.Term
         }
         rfl {
             if ($n) { throw 'Expected rfl' }
@@ -111,12 +168,15 @@ function Invoke-Step($step) {
         default { throw "Unknown tactic $op" }
     }
     Set-Hole $current.Hole.Data Solution $proof
-    $state.Goals = $pending.ToArray() + @($goals | Select-Object -Skip 1)
+    $remaining = $pending.ToArray() + @($goals | Select-Object -Skip 1)
+    $state.Goals = @($remaining.Where({ !$_.Hole.Data.Solution }))
 }
 
 function Invoke-Proof($script, $scope, $goal) {
     $trail ??= [Collections.Generic.Stack[object]]::new()
     $choices = [Collections.Generic.Stack[object]]::new()
+    $scripts = $null
+    $refining = $false
     $pending = [Collections.Generic.List[object]]::new()
     $goal ??= New-Hole @($scope.Keys) $true
     $root = New-Goal $goal $scope $script.Names

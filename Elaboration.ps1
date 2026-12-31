@@ -179,12 +179,12 @@ function Expand-Case($term, $scope, $goal) {
     $plan = Get-Plan $plan $rule
     if ($null -ne $surface.Rows) { Get-PatternArms $surface $term.Kids[0] $plan }
     $absurd = [object]::new()
-    $missing = $plan.Branches.Length -gt $surface.Arms.Count
-    $refine = ($missing -or $surface.Refine) -and $surface.Constant -and !$rule.Induct
+    $missing = !$surface.Open -and $plan.Branches.Length -gt $surface.Arms.Count
+    $refine = ($missing -or $surface.Refine) -and $surface.Constant -and (!$rule.Induct -or $plan.Cases.Length -eq 1)
     if ($missing -and (!$refine -or $plan.Binders.Length -eq 1)) { throw "Incomplete branches for $family" }
-    $names = @($plan.Branches.ForEach({ $_.Ref.Data.Name }))
+    $tags = @($plan.Branches.ForEach({ $_.Ref.Data.Name }))
     foreach ($name in $surface.Arms.Keys) {
-        if ($name -cnotin $names) { throw "Unexpected branch $name" }
+        if ($name -cnotin $tags) { throw "Unexpected branch $name" }
     }
     $body = $term.Kids[1]
     if ($surface.Constant) {
@@ -208,7 +208,8 @@ function Expand-Case($term, $scope, $goal) {
     $branches = @(foreach ($ctor in $plan.Branches) {
         $arm = $surface.Arms[$ctor.Ref.Data.Name]
         $target = Get-BranchType $ctor $plan $motives $rule.Induct
-        if ($arm) { (Expand-Term $arm $scope $target).Term }
+        if ($surface.Open) { New-Goal $target $scope $names }
+        elseif ($arm) { (Expand-Term $arm $scope $target).Term }
         else { New-MissingBranch $ctor $target $scope }
     })
     if ($surface.Root) {
@@ -265,7 +266,18 @@ function Expand-Term($term, $scope, $goal = $null) {
             $core.Data.Small = $small
             $goal
         }
+        Goal {
+            if (!$goal) { throw 'Cannot refine without a target' }
+            $core = New-Goal $goal $scope $term.Data
+            $goal
+        }
         Proof {
+            if ($null -ne $scripts) {
+                $core = New-Goal $goal $scope $term.Data.Names
+                $scripts.Add(@{ Op = 'Focus'; Goal = $pending[-1]; Steps = $term.Data.Steps; Solve = $true })
+                $goal
+                break
+            }
             $result = Invoke-Proof $term.Data $scope $goal
             $core = $result.Term
             $result.Type

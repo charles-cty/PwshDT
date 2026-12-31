@@ -203,7 +203,7 @@ function Select-Instance($head, $arguments, $scope, $goal) {
         $type = $type.Kids[1]
         if ($domain.Kind -eq 'Sort' -and $domain.Data -is [Level]) {
             $target = $domain.Data
-            if ($arg.Kind -eq 'Hole') {
+            if ($arg.Kind -in 'Hole','Goal') {
                 $unknown[$binder] = $target
                 continue
             }
@@ -216,10 +216,10 @@ function Select-Instance($head, $arguments, $scope, $goal) {
             $target = $domain.Kids[1].Data
             $family = New-Node Pi $domain.Data @($types[$domain.Kids[0]], (New-Hole @()))
             $level = Get-SortLevel (Get-Head (Expand-Term $arg $scope $family).Type).Kids[1]
-        } elseif ($unknown[$domain] -and $arg.Kind -notin 'Hole','Lam','Proof') {
+        } elseif ($unknown[$domain] -and $arg.Kind -notin 'Hole','Goal','Lam','Proof') {
             $target = $unknown[$domain]
             $level = Get-Sort (Expand-Term $arg $scope).Type $scope
-        } elseif ($domain.Kind -eq 'App' -and $arg.Kind -notin 'Hole','Lam','Proof' -and $unknown.Count) {
+        } elseif ($domain.Kind -eq 'App' -and $arg.Kind -notin 'Hole','Goal','Lam','Proof' -and $unknown.Count) {
             # For a parameter hidden inside List A, recover A's sort
             # from the matching argument of the actual family instance.
             $want = Get-Spine $domain

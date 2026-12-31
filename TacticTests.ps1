@@ -30,3 +30,53 @@ Assert-Rejected 'Type mismatch' {
 Assert-Rejected 'Unknown tactic' { let bad : Prop = { first { typo } { exact Prop } } }
 Assert-Rejected 'Unsolved goal' { let bad (P Prop) : (arr P P) = { intro h } }
 Assert-Rejected 'No progress' { let bad : Prop = { progress { & try { fail } } } }
+
+Invoke-DT {
+    type Both (P Prop) (Q Prop) : Prop = { Pair (x P) (y Q) : (Both P Q) }
+    let mp (P Prop) (Q Prop) : (arr (arr P Q) P Q) = { intros f x; apply f; assumption }
+    let pair (P Prop) (Q Prop) : (arr P Q (Both P Q)) = {
+        intros
+        constructor
+        all_goals { assumption }
+    }
+    let pair2 (P Prop) (Q Prop) (x P) (y Q) : (Both P Q) = {
+        refine (Pair _ _ _ _)
+        exact x
+        exact y
+    }
+    let fst (P Prop) (Q Prop) (p (Both P Q)) : P = {
+        cases p { Pair a b => { exact a } }
+    }
+    let snd (P Prop) (Q Prop) (p (Both P Q)) : Q = { cases p; intros; assumption }
+    let retry2 (P Prop) (Q Prop) (R Prop) (f (arr P R)) (g (arr Q R)) (x Q) : R = {
+        choose { apply f } { apply g }
+        assumption
+    }
+
+    type N : Type = { Z : N; S (n N) : N }
+    type E (x N) : (arr N Prop) = { Refl : (E x x) }
+    let rec add n m = (match n { Z => m; S k => (S (add k m)) })
+    let lift (x N) (y N) (h (E x y)) : (E (S x) (S y)) = { cases h { Refl => { rfl } } }
+    let plusZero (n N) : (E (add n Z) n) = {
+        induction n {
+            Z => { rfl }
+            S k ih => { apply lift; assumption }
+        }
+    }
+}
+Assert-Rejected 'No alternatives|Type mismatch' {
+    let bad (P Prop) (Q Prop) (R Prop) (f (arr P R)) (g (arr Q R)) (x Q) : R = {
+        first { apply f } { apply g }
+        assumption
+    }
+}
+Invoke-DT {
+    type N : Type = { Z : N; S (n N) : N }
+    type Flag : (arr N Prop) = { Yes : (Flag Z); No : (Flag (S Z)) }
+    let flag : (Flag (S Z)) = { constructor }
+    let id (P Prop) : (arr P P) = {
+        refine (fn x => _)
+        repeat { refine _ }
+        first { exact _ } { exact x }
+    }
+}
