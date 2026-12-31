@@ -109,3 +109,24 @@ Invoke-DT -Tactics $extensions {
     let fallback : P = { first { autoProof } { exact A } }
 }
 Assert-Rejected 'Unknown tactic' { let bad : Prop = { autoProof } }
+
+Invoke-DT {
+    let useBoth (P Prop) (Q Prop) (f (arr P Q)) (x P) : Q = {
+        match goal { case (k (arr ?A ?B)) (v ?A) proves ?B => { exact (k v) } }
+    }
+    let pick (P Prop) (Q Prop) (R Prop) (f (arr P R)) (g (arr Q R)) (x P) : R = {
+        match goal { case (k (arr _ ?B)) proves ?B => { apply k; assumption } }
+    }
+    let retry (P Prop) (Q Prop) (R Prop) (f (arr P R)) (g (arr Q R)) (x P) : R = {
+        multimatch goal { case (k (arr _ ?B)) proves ?B => { apply k } }
+        assumption
+    }
+    let lazy (P Prop) : (arr P P) = {
+        lazymatch goal { case proves (arr ?A ?A) => { intro; assumption } }
+    }
+}
+Assert-Rejected 'Type mismatch' {
+    let bad (P Prop) (Q Prop) (R Prop) (f (arr P R)) (g (arr Q R)) (x P) : R = {
+        lazymatch goal { case (k (arr _ ?B)) proves ?B => { apply k; assumption } }
+    }
+}

@@ -183,6 +183,7 @@ function Read-Name($name, $names, $explicit = $false) {
             return New-Node Hole $null
         }
     }
+    if ($readingPattern -and $name -cmatch '^\?[a-zA-Z][a-zA-Z0-9_]*$') { return New-Node Capture $name }
     $capture = $captures[$name]
     if ($capture -and $capture.Outer -eq $names[$name]) { return $capture.Term }
     $symbol = $names[$name]
@@ -371,7 +372,8 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
     $sites = @{}
-    $captures = @{}
+    $readingPattern = $false
+    $captures = [hashtable]::new([StringComparer]::Ordinal)
     if ($mode -ne 'Program') { $Tactics = @{} }
     $refining = $false
     $scripts = $null

@@ -88,6 +88,10 @@ function Invoke-Step($step) {
     $target = $current.Target
     $captures = $state.Captures
     $pending = [Collections.Generic.List[object]]::new()
+    if ($step.ContainsKey('Tests')) { return Select-Hypothesis }
+    if ($op -cin 'match','lazymatch','multimatch') {
+        return Start-Choice @(Read-Rules) ($op -eq 'match')
+    }
     if ($op -cin 'assumption','constructor') {
         if ($n) { throw "Unexpected argument to $op" }
         $candidates = if ($op -eq 'assumption') {

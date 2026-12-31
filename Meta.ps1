@@ -56,3 +56,79 @@ function Add-Computation($result) {
         $state.Work = @($call) + $state.Work
     } else { throw 'Expected one tactic or proof term' }
 }
+
+# A capture may refer to outer locals but cannot export an opened binder.
+function Test-Dependency($term, $bound) {
+    if ($term -in $bound) { return $true }
+    foreach ($kid in $term.Kids) { if (Test-Dependency $kid $bound) { return $true } }
+    $false
+}
+
+function Test-Pattern($pattern, $value, $bindings, $bound = @()) {
+    if ($pattern.Kind -eq 'Hole') { return $true }
+    if ($pattern.Kind -eq 'Capture') {
+        $known = $bindings[$pattern.Data]
+        if ($known) { return Test-Conversion (Get-Value $known) (Get-Value $value) }
+        if ($bound.Count -and (Test-Dependency $value $bound)) { return $false }
+        $bindings[$pattern.Data] = $value
+        return $true
+    }
+    $value = Get-Head $value
+    if ($pattern.Kind -eq 'Poly') {
+        return $value.Kind -eq 'Const' -and $value.Data.Origin -eq $pattern.Data
+    }
+    if ($pattern.Kind -notin 'App','Pi') { return Test-Conversion (Get-Value $pattern) (Get-Value $value) }
+    if ($pattern.Kind -ne $value.Kind -or !(Test-Pattern $pattern.Kids[0] $value.Kids[0] $bindings $bound)) {
+        return $false
+    }
+    if ($pattern.Kind -eq 'App') { return Test-Pattern $pattern.Kids[1] $value.Kids[1] $bindings $bound }
+    $x = $value.Data
+    $scope = Add-Local $scope $x $value.Kids[0]
+    Test-Pattern ($pattern.Open($x)) $value.Kids[1] $bindings ($bound + $x)
+}
+
+function Read-Rules {
+    if ($n -ne 2 -or $words[1].Extent.Text -cne 'goal' -or $words[2] -isnot [ScriptBlockExpressionAst]) {
+        throw "Expected $op goal and a block"
+    }
+    $readingPattern = $true
+    foreach ($row in @(Read-Commands $words[2].ScriptBlock)) {
+        if ($row.Count -lt 5 -or $row[0].Extent.Text -cne 'case' -or $row[-4].Extent.Text -cne 'proves' -or
+            $row[-2].Extent.Text -cne '=>' -or $row[-1] -isnot [ScriptBlockExpressionAst]) {
+            throw 'Expected case hypotheses proves target => block'
+        }
+        $bindings = [hashtable]::new([StringComparer]::Ordinal)
+        if (!(Test-Pattern (Read-Expression $row[-3] $names) $target $bindings)) { continue }
+        $tests = @(for ($i = 1; $i -lt $row.Count - 4; $i++) {
+            if ($row[$i] -isnot [ParenExpressionAst]) { throw 'Expected (name pattern)' }
+            $pair = Read-Words $row[$i].Pipeline
+            if ($pair.Count -ne 2) { throw 'Expected (name pattern)' }
+            Assert-Name $pair[0].Extent.Text
+            @{ Name = $pair[0].Extent.Text; Pattern = Read-Expression $pair[1] $names }
+        })
+        $body = @(Read-Steps $row[-1].ScriptBlock)
+        if ($op -eq 'lazymatch') { $body = @(@{ Op = 'Cut'; Depth = $choices.Count }) + $body }
+        $rule = @{ Op = 'Call'; Words = $words; Tests = $tests; Body = $body; Values = $bindings; Used = @() }
+        @{ Steps = @($rule) }
+    }
+}
+
+function Select-Hypothesis {
+    $i = $step.Used.Count
+    if ($i -eq $step.Tests.Count) {
+        $state.Work = @(@{ Op = 'Bind'; Values = $step.Values; Steps = $step.Body }) + $state.Work
+        return
+    }
+    $test = $step.Tests[$i]
+    $branches = @(foreach ($hyp in Get-Hypotheses $scope) {
+        if ($hyp.Variable -in $step.Used) { continue }
+        $next = $step.Clone()
+        $next.Values = $step.Values.Clone()
+        if (Test-Pattern $test.Pattern $hyp.Type $next.Values) {
+            $next.Values.Add($test.Name, $hyp.Variable)
+            $next.Used += $hyp.Variable
+            @{ Steps = @($next) }
+        }
+    })
+    Start-Choice $branches
+}
