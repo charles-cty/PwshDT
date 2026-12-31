@@ -15,7 +15,7 @@ $prelude = {
     universe u
     let the (arg $A : Sort u) (arg $x : $A) : $A = $x
     let id $x = $x
-    let compose $f $g $x = $f (& $g $x)
+    let compose $f $g $x = f (g $x)
     let not (arg $p : Bool) : Bool = match $p { true => false | false => true }
     let and (arg $p $q : Bool) : Bool = match $p { true => $q | false => false }
     let or (arg $p $q : Bool) : Bool = match $p { true => true | false => $q }
@@ -38,11 +38,11 @@ $prelude = {
     let head $xs = match $xs { Nil => None | Cons $x _ => Some $x }
     let rec map $f $xs = match $xs {
         Nil => Nil
-      | Cons $x $tail => Cons (& $f $x) (map $f $tail)
+      | Cons $x $tail => Cons (f $x) (map $f $tail)
     }
     let rec foldLeft $f $z $xs = match $xs {
         Nil => $z
-      | Cons $x $tail => foldLeft $f (& $f $z $x) $tail
+      | Cons $x $tail => foldLeft $f (f $z $x) $tail
     }
     let length $xs = foldLeft (fn $n _ => S $n) Z $xs
     let reverse $xs = foldLeft (fn $ys $x => Cons $x $ys) Nil $xs

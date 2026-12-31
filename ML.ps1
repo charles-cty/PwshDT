@@ -131,7 +131,10 @@ $values = Invoke-DT {
     let inc : arr Nat Nat = fn $x => ($x + 1)
     let mk (implicit $A $B : Type) (arg $a : $A) (arg $b : $B) : Prod $A $B = Pair $a $b
     let choose (arg $n : Nat) = match $n { Z => fn $x => S $x | S $k => fn $x => $x }
-    let dep (arg $P : arr Nat Type) (arg $x : $P Z) = $x
+    let dep (arg $P : arr Nat Type) (arg $x : P Z) = $x
+    let twiceLocal $inc $x = inc (inc $x)
+    run twiceLocal (fn $x => S (S $x)) Z
+    run compose inc inc Z
     run shadow 1
     run keep 1
     run let $f $x = inc $x in $f Z
@@ -143,6 +146,7 @@ $values = Invoke-DT {
     check dep
 }
 $expected = @(
+    '(S (S (S (S Z))))', '(S (S Z))'
     '(S Z)', '(S Z)', '(S Z)', '(Pair (S Z) true)', 'Nil', '(S (S (S Z)))', 'Type', 'Prop'
     '(pi (arg $P : (arr Nat Type)) (pi (arg $x : (& $P Z)) (& $P Z)))'
 )

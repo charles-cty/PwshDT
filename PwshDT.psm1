@@ -260,7 +260,7 @@ function Read-Form($words, $names, [switch] $Explicit) {
         }
         { $_ -cin 'fold','match' } { Read-Case $words $names }
         default {
-            $head = Read-Expression $words[0] $names
+            $head = Read-Expression $words[0] $names -Head
             $arguments = foreach ($word in $words[1..($words.Count - 1)]) { Read-Expression $word $names }
             New-Application $head $arguments
         }
@@ -299,12 +299,16 @@ function New-Literal($name, $fields, $names) {
     $tail
 }
 
-function Read-Expression($node, $names, [switch] $Explicit) {
+function Read-Expression($node, $names, [switch] $Explicit, [switch] $Head) {
     if ($node -is [Term]) { return $node }
     $site.Current = $node.Extent
     $result = switch ($node) {
         { $_ -is [StringConstantExpressionAst] -or $_ -is [VariableExpressionAst] } {
-            Read-Name $node.Extent.Text $names $Explicit
+            $name = $node.Extent.Text
+            # Only a call with arguments can use a bare local function name.
+            if ($Head -and $node -is [StringConstantExpressionAst] -and
+                ($names['$' + $name] -or $captures['$' + $name])) { $name = '$' + $name }
+            Read-Name $name $names $Explicit
         }
         { $_ -is [ParenExpressionAst] } { Read-Pipeline $node.Pipeline $names }
         { $_ -is [ScriptBlockExpressionAst] } { Read-Proof $node.ScriptBlock $names }

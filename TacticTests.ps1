@@ -118,7 +118,7 @@ Invoke-DT {
     let useBoth (arg $P $Q : Prop) (arg $f : arr $P $Q) (arg $x : $P) : $Q = {
         match goal {
             case proves Type => { fail }
-          | case (arg $k : arr ?A ?B) (arg $v : ?A) proves ?B => { exact $k $v }
+          | case (arg $k : arr ?A ?B) (arg $v : ?A) proves ?B => { exact k $v }
         }
     }
     let pick (arg $P $Q $R : Prop) (arg $f : arr $P $R) (arg $g : arr $Q $R) (arg $x : $P) : $R = {

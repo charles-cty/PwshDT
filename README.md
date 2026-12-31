@@ -50,11 +50,11 @@ Invoke-DT {
     }
 
     let rec mapTree $f $t = match $t {
-        Leaf $x    => Leaf (& $f $x)
+        Leaf $x    => Leaf (f $x)
       | Node $l $r => Node (mapTree $f $l) (mapTree $f $r)
     }
 
-    let dupPair $x = let $wrap $y = ($x, $y) in ((& $wrap true), (& $wrap 2))
+    let dupPair $x = let $wrap $y = ($x, $y) in ((wrap true), (wrap 2))
     let triple : arr Nat Nat = fn $x => ($x * 3)
     let sample = Node (Leaf 1) (Node (Leaf 2) (Leaf 3))
     run mapTree triple sample
@@ -132,10 +132,10 @@ Expected output
 
 ## Syntax notes
 
-- Use bare names for global definitions, constructors and universe levels. Use `$` for all local names, including type parameters, pattern variables and proof hypotheses. PwshDT reads the syntax of the block. It does not read PowerShell variable values.
+- Use bare names for global definitions, constructors and universe levels. Use `$` to bind locals and to refer to their values, including type parameters, pattern variables and proof hypotheses. PwshDT reads the syntax of the block. It does not read PowerShell variable values.
 - Write `$x` for an inferred parameter, `(arg $x $y : Nat)` for typed parameters and `(implicit $A : Type)` for a leading implicit parameter. When you specify a result type, give each parameter a type. You can also write the full signature before a lambda, as in `let triple : arr Nat Nat = fn $x => ($x * 3)`.
 - Use `arr A B` for a function type and `pi (arg $x : A) (B $x)` for a dependent function type. With Prelude, use `the` to specify an expression's type, as in `run the (List Nat) Nil`.
-- Application associates to the left. Write `run add 1 2` or `exact f $x`. Group nested calls with parentheses. Use `(& $f $x)` when a local function starts a parenthesized call.
+- Application associates to the left. Write `let compose $f $g $x = f (g $x)`. In a call with arguments, a bare function name resolves to the local binding first, then to the global definition. This also applies to type families. Keep `$` when passing the function as a value, as in `map $f $xs`.
 - Use parentheses for operators and pipelines, as in `($x + 1)` and `($xs | reverse | head)`. Write pairs as `($x, $y)` and lists as `@($x, $y)`.
 - Write the first branch after `{` and separate further branches with `|`, a newline or a semicolon. This applies to `match`, `fold`, `cases` and `induction`. Use `_` as a wildcard. Use `case` for a variable-led pattern or multiple columns, as in `match $x,$y { case Z Z => true | case _ _ => false }`.
 - In proofs, write `intro $h` and `exact $h`. Use `attempt { ... }` to continue if a tactic fails. Goal patterns use `?A` for captures and `(arg $h : ?A)` for hypotheses. Use literal local names such as `'$h'` as keys in `New-DTTactic -Bindings`.
