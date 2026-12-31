@@ -21,37 +21,140 @@ function Visit-Term($term) {
     foreach ($child in $term.Kids) { Visit-Term $child }
 }
 
-function Get-Verdict($symbol) {
-    $seen = @{}
-    Visit-Symbol $symbol
-    $decl = $seen[$symbol]
-    $status = switch ($decl.Kind) {
-        Axiom { 'ASSUMED' }
-        { $_ -in 'Opaque','Def' } {
-            if ((Get-Sort $decl.Type @{}) -eq 0) { 'PROVED' } else { 'CHECKED' }
+# Separate walks keep shared premises visible in every part of the proof.
+function Add-Dependencies($term, $part) {
+    $seen = $uses[$part]
+    Visit-Term $term
+}
+
+# Instantiate at the challenge's rigid levels, in declaration order.
+# An independent proof with no level parameters is also usable.
+function Get-Answer($table, $name, $levels) {
+    $ref = $table[$name]
+    if (!$ref -or !$world[$ref.Data]['Body']) { throw "Missing proof for $name" }
+    if ($ref.Data.Levels.Length) { return Get-Instance $ref.Data $levels }
+    $ref
+}
+
+function Test-Target($name, $target) {
+    $proof = Get-Answer $answers $name $target.Levels
+    $source = Get-TermType $proof @{}
+    if ((Get-Sort $source @{}) -ne 0) { throw "Expected a proof for $name" }
+
+    # Check S -> T and then its application to the submitted proof of S.
+    # Identity handles the common case of definitionally equal propositions.
+    $h = New-Node Var h
+    $arrow = New-Node Pi $h @($source, $target.Type)
+    $adapter = if ($Bridge) { Get-Answer $adapters $name $target.Levels }
+    else { New-Node Lam $h @($source, $h) }
+    $target.Source = $source
+    Add-Dependencies $proof Solution
+    if ($Bridge) {
+        $target.Adapter = $adapter.Data.Origin
+        Add-Dependencies $adapter Bridge
+    }
+    Assert-Equal (Get-TermType $adapter @{}) $arrow
+    Assert-Equal (Get-TermType (New-Application $adapter $proof) @{}) $target.Type
+}
+
+# One invocation owns one environment. The spec fixes all permitted
+# symbols before any candidate declarations enter the environment.
+function Get-DTVerdict {
+    param(
+        [Parameter(Mandatory)] [scriptblock] $Spec,
+        [Parameter(Mandatory)] [scriptblock] $Solution,
+        [string[]] $AllowedAxioms = @(),
+        [scriptblock] $Bridge
+    )
+    $world = @{}
+    $scope = $definitions = @{}
+    $trusted = [hashtable]::new([StringComparer]::Ordinal)
+    $targets = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+    $allowed = @{}
+    $uses = [ordered]@{ Spec = @{}; Solution = @{}; Bridge = @{} }
+    $stage = 'Spec'
+    $status = 'ERROR'
+    $reason = $null
+    try {
+        $null = Read-Program $Spec $world $trusted Spec $targets
+        if (!$targets.Count) { throw 'Expected at least one theorem in Spec' }
+        foreach ($name in $targets.Keys) {
+            if ($trusted[$name]) { throw "Target $name already exists in Spec" }
+            Add-Dependencies $targets[$name].Type Spec
         }
-        { $_ -in 'Family','Ctor' } { 'CHECKED' }
-        default { 'PRIMITIVE' }
+        foreach ($name in $AllowedAxioms) {
+            $ref = $trusted[$name]
+            if (!$ref -or $world[$ref.Data].Kind -ne 'Axiom') { throw "Unknown trusted axiom $name" }
+            $allowed[$ref.Data] = $true
+        }
+
+        $stage = 'Solution'
+        $answers = $trusted.Clone()
+        $null = Read-Program $Solution $world $answers Solution
+        if ($Bridge) {
+            $stage = 'Bridge'
+            $adapters = $answers.Clone()
+            foreach ($name in $targets.Keys) { $adapters.Remove($name) }
+            $null = Read-Program $Bridge $world $adapters Bridge
+        }
+        foreach ($name in $targets.Keys) {
+            $stage = "Bridge for $name"
+            Test-Target $name $targets[$name]
+        }
+        $stage = 'Axiom policy'
+    } catch {
+        $ex = $_.Exception
+        if ($stage -ne 'Spec' -and ($ex -is [IO.InvalidDataException] -or
+            ($ex -is [Management.Automation.RuntimeException] -and $ex.WasThrownFromThrowStatement) -or
+            $ex -is [ArgumentException])) { $status = 'REJECTED' }
+        $reason = $ex.Message -replace '[\r\n]+',' '
+    }
+    $seen = @{}
+    foreach ($group in $uses.Values) {
+        foreach ($key in $group.Keys) { $seen[$key] = $group[$key] }
     }
     $ordered = @($seen.Keys | Sort-Object Name -CaseSensitive)
-    $dependencies = foreach ($key in $ordered) {
-        if ($seen[$key]['Private']) { "Logic.$key" } else { $key.Name }
-    }
     $axioms = $ordered.Where({ $seen[$_].Kind -eq 'Axiom' })
-    $primitives = $ordered.Where({ $seen[$_].Kind -like 'Quot*' })
-    # Reserve global names when printing binders and retain universe instances.
+    if ($stage -eq 'Axiom policy') {
+        $denied = $axioms.Where({ !$allowed[$_] })
+        if ($denied.Count) {
+            $status = 'REJECTED'
+            $reason = "Unpermitted axioms  $($denied -join ', ')"
+        } else { $status = 'ACCEPTED' }
+    }
+    Format-Verdict
+}
+
+function Format-Verdict {
+    $dependencies = foreach ($key in $ordered) {
+        if ($seen[$key]['Private']) { "Logic.$key" }
+        elseif ($targets.Contains($key.Name) -and $targets[$key.Name]['Adapter'] -eq $key) { "Bridge.$key" }
+        else { $key.Name }
+    }
     $names = @{ explicit = $true }
     foreach ($key in $ordered) { $names[$key] = $key.Name }
     $lines = @(
-        "Verdict  $status  $symbol  [$($decl.Kind)]"
-        if ($symbol.Levels.Length) { "Universes  $($symbol.Levels -join ', ')" }
-        "Spec     $($decl.Type.Format($names))"
-        if ($decl['Body'] -and $decl.Noncomputable) { 'Marked noncomputable' }
-        "Axioms   $($axioms.Count)"
-        if ($axioms.Count) { '  Validity depends on the following assumptions.' }
+        "Verdict  $status"
+        if ($reason) { "$stage  $reason" }
+        foreach ($name in $targets.Keys) {
+            $target = $targets[$name]
+            "Theorem  $name"
+            if ($target.Levels.Length) { "Universes  $($target.Levels -join ', ')" }
+            "Spec     $($target.Type.Format($names))"
+            if ($target['Source']) { "Submitted  $($target.Source.Format($names))" }
+        }
+        if ($stage -eq 'Axiom policy') {
+            'Kernel and bridge  PASS (Submitted -> Spec)'
+            if ($status -eq 'ACCEPTED') { 'Axiom policy  PASS' }
+        }
+        else { 'Verification incomplete. Dependencies may be partial.' }
+        if ($allowed.Count) { "Permitted axioms  $($AllowedAxioms -join ', ')" }
+        else { 'Permitted axioms  None' }
+        "Required axioms   $($axioms.Count)"
         foreach ($axiom in $axioms) {
-            $source = if ($seen[$axiom]['Standard']) { 'Logic' } else { 'user' }
-            "  [$source] $axiom  $($seen[$axiom].Type.Format($names))"
+            $source = if ($seen[$axiom].Standard) { 'Logic' } else { 'user' }
+            $parts = $uses.Keys.Where({ $uses[$_].ContainsKey($axiom) })
+            "  [$source] $axiom  $($seen[$axiom].Type.Format($names))  (used by $($parts -join ', '))"
         }
         "Declarations  $($dependencies -join ', ')"
         'Trusted computing base (TCB)'
@@ -59,10 +162,10 @@ function Get-Verdict($symbol) {
         '  Core.psm1, Universes.ps1  Terms, substitution, universe comparison and instantiation.'
         '  Kernel.ps1, Inductive.ps1  Typing, declaration checks, positivity and structural recursion.'
         '  Evaluation.ps1  Conversion, closures and reduction.'
+        $primitives = $ordered.Where({ $seen[$_].Kind -like 'Quot*' })
         if ($primitives.Count) { "  Logic.ps1  Trusted quotient signatures for $($primitives -join ', ')." }
-        '  Source and report  PowerShell parser, PwshDT.psm1, Elaboration.ps1 and Verdict.ps1.'
+        '  Spec and policy  Caller, PowerShell parser, PwshDT.psm1, Elaboration.ps1 and Verdict.ps1.'
         "  Host  PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version), $($PSVersionTable.OS) and hardware."
-        '  Execution only  Erasure, Emit.psm1, Reflection.Emit and the JIT for generated IL.'
     )
     $lines -join [Environment]::NewLine
 }

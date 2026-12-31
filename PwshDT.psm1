@@ -315,7 +315,7 @@ function Add-Families($names, $lines) {
     }
 }
 
-function Read-Program([scriptblock] $Program, $world, $library = $null) {
+function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'Program', $targets = $null) {
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
     $sites = @{}
@@ -323,12 +323,16 @@ function Read-Program([scriptblock] $Program, $world, $library = $null) {
     trap {
         $where = $site.Current
         $file = $where.File ?? '<script>'
-        throw "${file}:$($where.StartLineNumber):$($where.StartColumnNumber)  $($_.Exception.Message)"
+        $errorInfo = $_.Exception
+        if ($errorInfo -is [Management.Automation.RuntimeException] -and $errorInfo.WasThrownFromThrowStatement) {
+            throw [IO.InvalidDataException]::new("${file}:$($where.StartLineNumber):$($where.StartColumnNumber)  $($errorInfo.Message)")
+        }
+        throw $_
     }
     $scope = @{}
     $definitions = @{}
     $universes = [ordered]@{}
-    $names = $library ?? [hashtable]::new([StringComparer]::Ordinal)
+    $names ??= [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Source $Program.Ast)) {
         $site.Current = $line[0].Extent
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
@@ -336,17 +340,11 @@ function Read-Program([scriptblock] $Program, $world, $library = $null) {
         if ($command -ceq 'use' -and $name.Extent.Text -ceq 'Logic' -and $line.Count -eq 2) {
             # Check the fixed signatures in isolation. User names cannot redirect a primitive.
             $imports = [hashtable]::new([StringComparer]::Ordinal)
-            $null = Read-Program $logic $world $imports
+            $null = Read-Program $logic $world $imports Library
             foreach ($key in $imports.Keys) {
                 if ($key -cin $logicExports) { $names.Add($key, $imports[$key]) }
                 else { $world[$imports[$key].Data].Private = $true }
             }
-            continue
-        }
-        if ($command -ceq 'verdict' -and $line.Count -eq 2) {
-            $ref = Read-Name $name.Extent.Text $names $true
-            if ($ref.Kind -ne 'Const') { throw 'Expected a declaration' }
-            $entries.Add((Get-Verdict $ref.Data))
             continue
         }
         if ($command -ceq 'universe') {
@@ -356,7 +354,7 @@ function Read-Program([scriptblock] $Program, $world, $library = $null) {
             }
             continue
         }
-        if ($command -cin 'check','run' -and $line.Count -eq 2) {
+        if ($mode -eq 'Program' -and $command -cin 'check','run' -and $line.Count -eq 2) {
             $term = (Expand-Core (Read-Expression $name $names -Explicit)).Term
             $erase = if ($command -ceq 'run') { @{} }
             $type = Get-TermType $term @{} $erase
@@ -383,16 +381,23 @@ function Read-Program([scriptblock] $Program, $world, $library = $null) {
         }
         $name = $line[1].Extent.Text
         Assert-Name $name
-        $primitive = $null -ne $library -and $command -ceq 'primitive'
-        if (!$marked -and ($command -ceq 'axiom' -or $primitive)) {
+        $primitive = $mode -eq 'Library' -and $command -ceq 'primitive'
+        $target = $mode -eq 'Spec' -and $command -ceq 'theorem'
+        if (!$marked -and ($command -ceq 'axiom' -or $primitive -or $target)) {
             $signature = (Expand-Core (Read-Clause Pi $line[1..($line.Count - 1)] $names) -AsType).Term
             $symbol = [Symbol]::new($name, @(Get-DeclaredLevels $signature))
+            if ($target) {
+                # A challenge is a closed proposition. Never bind it as a premise.
+                if ((Get-Sort $signature @{}) -ne 0) { throw "Expected a proposition for $name" }
+                $targets.Add($name, @{ Type = $signature; Levels = $symbol.Levels })
+                continue
+            }
             $kind = $primitive ? $name : 'Axiom'
-            $names.Add($name, (Add-Postulate $symbol $signature $kind ($null -ne $library)))
+            $names.Add($name, (Add-Postulate $symbol $signature $kind ($mode -eq 'Library')))
             continue
         }
         if ($command -cnotin 'let','opaque' -or $line.Count -lt 4 -or $line[-2].Extent.Text -cne '=') {
-            throw 'Expected a declaration, check, verdict or run'
+            throw 'Expected a declaration, check or run'
         }
         $annotated = $line.Count -ge 6 -and $line[-4].Extent.Text -ceq ':'
         $count = $line.Count - 4 - 2 * [int]$annotated
@@ -423,4 +428,4 @@ function Invoke-DT([scriptblock] $Program) {
     if ($entries.Count) { Invoke-Core $entries $world }
 }
 
-Export-ModuleMember -Function Invoke-DT
+Export-ModuleMember -Function Invoke-DT, Get-DTVerdict
