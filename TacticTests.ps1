@@ -130,3 +130,16 @@ Assert-Rejected 'Type mismatch' {
         lazymatch goal { case (k (arr _ ?B)) proves ?B => { apply k; assumption } }
     }
 }
+
+$compute = {
+    param($ctx)
+    $f = $ctx.Compute('inc')
+    if (![object]::ReferenceEquals($f, $ctx.Compute('inc'))) { throw 'Recompiled inc' }
+    $v = $f.Invoke($ctx.Compute('Z'))
+    $ctx.Exact($ctx.Locals[$v.Name])
+}
+Invoke-DT -Tactics @{ compute = $compute } {
+    type N : Type = { Z : N; S (n N) : N }
+    let inc (x N) = (S x)
+    let selected : (arr N N) = { compute }
+}

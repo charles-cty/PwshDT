@@ -35,6 +35,15 @@ function New-Context {
         param($left, $right)
         Test-Conversion (Get-Value $left) (Get-Value $right)
     }
+    # Cache the runtime value of a closed declaration in this program.
+    # A function gives the host a reusable delegate, never a proof.
+    $context | Add-Member ScriptMethod Compute {
+        param([string] $name)
+        $ref = $this.Locals[$name]
+        if (!$ref -or $ref.Kind -ne 'Const') { throw "Expected a closed declaration for $name" }
+        $computed[$ref.Data] ??= Invoke-Core @((New-RuntimeEntry $ref)) $world
+        $computed[$ref.Data]
+    }
     $context | Add-Member ScriptMethod Exact { param([Term] $term) $term }
     $context | Add-Member ScriptMethod Fail { param($message) [ProofFailure]::new($message) }
     $context

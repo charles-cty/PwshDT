@@ -368,6 +368,14 @@ function Add-Families($names, $lines) {
     }
 }
 
+function New-RuntimeEntry($term) {
+    $erase = @{}
+    $null = Get-TermType $term @{} $erase
+    if ($erase[$term] -is [bool]) { throw 'Use check for a type or proof' }
+    Assert-Computable $term $erase
+    @{ Term = $term; Erase = $erase }
+}
+
 function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'Program', $targets = $null) {
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
@@ -418,14 +426,8 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         }
         if ($mode -eq 'Program' -and $command -cin 'check','run' -and $line.Count -eq 2) {
             $term = (Expand-Core (Read-Expression $name $names -Explicit)).Term
-            $erase = if ($command -ceq 'run') { @{} }
-            $type = Get-TermType $term @{} $erase
-            if ($command -ceq 'check') { $entries.Add((Get-Head $type).ToString()) }
-            else {
-                if ($erase[$term] -is [bool]) { throw 'Use check for a type or proof' }
-                Assert-Computable $term $erase
-                $entries.Add(@{ Term = $term; Erase = $erase })
-            }
+            if ($command -ceq 'run') { $entries.Add((New-RuntimeEntry $term)) }
+            else { $entries.Add((Get-Head (Get-TermType $term @{})).ToString()) }
             continue
         }
         if ($command -ceq 'mutual') {
@@ -492,6 +494,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
 
 function Invoke-DT([scriptblock] $Program, [hashtable] $Tactics = @{}) {
     $world = @{}
+    $computed = @{}
     $entries = Read-Program $Program $world
     if ($entries.Count) { Invoke-Core $entries $world }
 }
