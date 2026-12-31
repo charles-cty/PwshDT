@@ -79,6 +79,22 @@ $values = Invoke-DT {
 }
 if (($values -join ' ') -cne 'Z (S Z)') { throw 'Incorrect tail recursion' }
 
+# Construct and inspect a shared node on a CLR worker with no runspace.
+$zero, $step = Invoke-DT {
+    type N : Type = { Z : N; S (n N) : N }
+    run Z
+    run (fn (x N) => (match x { Z => (S x); S k => k }))
+}
+$one = [Threading.Tasks.Task[object]]::Factory.StartNew($step, $zero).GetAwaiter().GetResult()
+if (![object]::ReferenceEquals($one.Fields[0], $zero) -or "$one" -cne '(S Z)') { throw 'Lost shared node' }
+$node = $one.GetType()
+if (!$node.IsSealed -or $node.GetFields().Where({ !$_.IsInitOnly }).Count) { throw 'Mutable node' }
+foreach ($assembly in $node.Assembly, $step.Method.Module.Assembly) {
+    if ($assembly.GetReferencedAssemblies().Name -match 'PowerShell|System.Management.Automation') {
+        throw "Host dependency in $assembly"
+    }
+}
+
 # Use the same recursive library function in a proof and in JIT code.
 $values = Invoke-DT {
     use Prelude
