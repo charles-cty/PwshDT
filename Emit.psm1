@@ -118,11 +118,17 @@ class Emitter {
         $slot = $caller ? -2 : -1
         foreach ($var in $live) { $frame.Locals[$var] = $slot-- }
         if ($fold) {
-            $this.Branches($method, $term, $frame, $vars)
-        } else {
-            $this.Emit($frame, $term, $true)
-            $frame.IL.Emit([OpCodes]::Ret)
-        }
+            # Only a fold needs a recursive entry and its own environment.
+            $env = New-Node Var env
+            $frame.Locals[$env] = -1
+            $frame.Inline[$vars[0]] = New-Node Direct @{
+                Method = $method; Env = $env; Arity = $vars.Length
+                Keep = (0..($vars.Length - 1)).Where({ $vars[$_].Kind -eq 'Var' })
+            }
+            $frame.IL.Emit([OpCodes]::Ldarg_1)
+            $this.Branches($frame, $erase[$term], $vars, $true)
+        } else { $this.Emit($frame, $term, $true) }
+        $frame.IL.Emit([OpCodes]::Ret)
         if ($frame.Free.Count) {
             if (!$caller) { throw 'Free variable in closed term' }
             $this.Vector($caller, $frame.Free)
@@ -302,11 +308,25 @@ class Emitter {
             for ($i = 0; $i -lt $start; $i++) {
                 $vars += $i -in $layout.Erased ? (New-Node Null $null) : (New-Node Var acc)
             }
-            $method = $this.Compile($head, $frame.Erase, $frame, $vars)
-            if (!$frame.Captured) { $il.Emit([OpCodes]::Ldnull) }
+            $method = $null
+            if ($head.Data.Induct) {
+                $method = $this.Compile($head, $frame.Erase, $frame, $vars)
+                if (!$frame.Captured) { $il.Emit([OpCodes]::Ldnull) }
+            }
             $this.Emit($frame, $layout.Major)
+            # A match can return a function. Bind its arguments once before
+            # switching. A fold passes the same arguments to its method.
             for ($i = 0; $i -lt $start; $i++) {
-                if ($i -notin $layout.Erased) { $this.Emit($frame, $operands[$i]) }
+                if ($i -in $layout.Erased) { continue }
+                $this.Emit($frame, $operands[$i])
+                if (!$method) {
+                    $local = $frame.Locals[$vars[$i + 1]] = $il.DeclareLocal([object])
+                    $il.Emit([OpCodes]::Stloc, $local)
+                }
+            }
+            if (!$method) {
+                $this.Branches($frame, $layout, $vars, $tail)
+                return
             }
             if ($tail -and $start -eq $n) { $il.Emit([OpCodes]::Tailcall) }
             $il.Emit([OpCodes]::Call, $method)
@@ -449,33 +469,29 @@ class Emitter {
         }
     }
 
-    [void] Field([ILGenerator] $il, [int] $index) {
+    [void] Field([ILGenerator] $il, [LocalBuilder] $major, [int] $index) {
         if ($index -lt 0) {
             $il.Emit([OpCodes]::Ldnull)
             return
         }
-        $il.Emit([OpCodes]::Ldarg_1)
-        $il.Emit([OpCodes]::Castclass, $this.Value)
+        $il.Emit([OpCodes]::Ldloc, $major)
         $this.Load($il, 'Fields')
         $il.Emit([OpCodes]::Ldc_I4, $index)
         $il.Emit([OpCodes]::Ldelem_Ref)
     }
 
-    [void] Branches([MethodBuilder] $method, $term, $frame, $vars) {
+    # Each arm leaves one result above any pending operands. Tail arms
+    # return directly. The last arm falls through to the caller's ret or join.
+    [void] Branches($frame, $layout, $vars, [bool] $tail) {
         $il = $frame.IL
-        $layout = $frame.Erase[$term]
         $ctors = $layout.Branches
-        # Reuse this fold's environment even from a nested match or lambda.
-        $env = New-Node Var env
-        $frame.Locals[$env] = -1
-        $frame.Inline[$layout.Self] = New-Node Direct @{
-            Method = $method; Env = $env; Arity = $vars.Length
-            Keep = (0..($vars.Length - 1)).Where({ $vars[$_].Kind -eq 'Var' })
-        }
         $extra = @($vars | Select-Object -Skip 1)
+        $major = $il.DeclareLocal($this.Value)
+        $join = $il.DefineLabel()
         $labels = [Label[]]@(foreach ($ctor in $ctors) { $il.DefineLabel() })
-        $il.Emit([OpCodes]::Ldarg_1)
         $il.Emit([OpCodes]::Castclass, $this.Value)
+        $il.Emit([OpCodes]::Dup)
+        $il.Emit([OpCodes]::Stloc, $major)
         $this.Load($il, 'Tag')
         $il.Emit([OpCodes]::Switch, $labels)
         $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
@@ -484,7 +500,7 @@ class Emitter {
             $il.MarkLabel($labels[$branch.Tag])
             foreach ($var in $branch.Slots.Keys) {
                 $local = $frame.Locals[$var] = $il.DeclareLocal([object])
-                $this.Field($il, $branch.Slots[$var])
+                $this.Field($il, $major, $branch.Slots[$var])
                 $il.Emit([OpCodes]::Stloc, $local)
             }
             # Share repeated induction results with a let. Leave a single
@@ -500,10 +516,13 @@ class Emitter {
                 $frame.Inline.Remove($var)
                 $arm = New-Node Let $var @($arg, $arm)
             }
-            $this.Emit($frame, $arm, $true)
+            $this.Emit($frame, $arm, $tail)
             $frame.Inline = $saved
-            $il.Emit([OpCodes]::Ret)
+            if ($branch -eq $ctors[-1]) { break }
+            if ($tail) { $il.Emit([OpCodes]::Ret) }
+            else { $il.Emit([OpCodes]::Br, $join) }
         }
+        $il.MarkLabel($join)
     }
 }
 
