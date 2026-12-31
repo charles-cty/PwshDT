@@ -10,6 +10,8 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Kernel.ps1"
 . "$PSScriptRoot/Inductive.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
+. "$PSScriptRoot/Logic.ps1"
+. "$PSScriptRoot/Verdict.ps1"
 
 # This optional library uses the same elaborator and kernel as the program.
 # The two levels of wfFix describe the input and result sorts, respectively.
@@ -55,7 +57,7 @@ function Read-Words($pipeline) {
 }
 
 function Assert-Name($name) {
-    if ($name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*\z' -or
+    if ($name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z' -or
         $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','refine','fold','returns') {
         throw "Invalid name $name"
     }
@@ -313,7 +315,7 @@ function Add-Families($names, $lines) {
     }
 }
 
-function Read-Program([scriptblock] $Program, $world) {
+function Read-Program([scriptblock] $Program, $world, $library = $null) {
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
     $sites = @{}
@@ -326,11 +328,27 @@ function Read-Program([scriptblock] $Program, $world) {
     $scope = @{}
     $definitions = @{}
     $universes = [ordered]@{}
-    $names = [hashtable]::new([StringComparer]::Ordinal)
+    $names = $library ?? [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Source $Program.Ast)) {
         $site.Current = $line[0].Extent
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
         $command, $name = $line[0].Extent.Text, $line[1]
+        if ($command -ceq 'use' -and $name.Extent.Text -ceq 'Logic' -and $line.Count -eq 2) {
+            # Check the fixed signatures in isolation. User names cannot redirect a primitive.
+            $imports = [hashtable]::new([StringComparer]::Ordinal)
+            $null = Read-Program $logic $world $imports
+            foreach ($key in $imports.Keys) {
+                if ($key -cin $logicExports) { $names.Add($key, $imports[$key]) }
+                else { $world[$imports[$key].Data].Private = $true }
+            }
+            continue
+        }
+        if ($command -ceq 'verdict' -and $line.Count -eq 2) {
+            $ref = Read-Name $name.Extent.Text $names $true
+            if ($ref.Kind -ne 'Const') { throw 'Expected a declaration' }
+            $entries.Add((Get-Verdict $ref.Data))
+            continue
+        }
         if ($command -ceq 'universe') {
             foreach ($word in ($line | Select-Object -Skip 1)) {
                 Assert-Name $word.Extent.Text
@@ -345,6 +363,7 @@ function Read-Program([scriptblock] $Program, $world) {
             if ($command -ceq 'check') { $entries.Add((Get-Head $type).ToString()) }
             else {
                 if ($erase[$term] -is [bool]) { throw 'Use check for a type or proof' }
+                Assert-Computable $term $erase
                 $entries.Add(@{ Term = $term; Erase = $erase })
             }
             continue
@@ -357,11 +376,24 @@ function Read-Program([scriptblock] $Program, $world) {
             Add-Families $names (,$line)
             continue
         }
-        if ($command -cne 'let' -or $line.Count -lt 4 -or $line[-2].Extent.Text -cne '=') {
-            throw 'Expected type, let, check or run'
+        $marked = $command -ceq 'noncomputable'
+        if ($marked) {
+            $line = $line[1..($line.Count - 1)]
+            $command = $line[0].Extent.Text
         }
-        $name = $name.Extent.Text
+        $name = $line[1].Extent.Text
         Assert-Name $name
+        $primitive = $null -ne $library -and $command -ceq 'primitive'
+        if (!$marked -and ($command -ceq 'axiom' -or $primitive)) {
+            $signature = (Expand-Core (Read-Clause Pi $line[1..($line.Count - 1)] $names) -AsType).Term
+            $symbol = [Symbol]::new($name, @(Get-DeclaredLevels $signature))
+            $kind = $primitive ? $name : 'Axiom'
+            $names.Add($name, (Add-Postulate $symbol $signature $kind ($null -ne $library)))
+            continue
+        }
+        if ($command -cnotin 'let','opaque' -or $line.Count -lt 4 -or $line[-2].Extent.Text -cne '=') {
+            throw 'Expected a declaration, check, verdict or run'
+        }
         $annotated = $line.Count -ge 6 -and $line[-4].Extent.Text -ceq ':'
         $count = $line.Count - 4 - 2 * [int]$annotated
         $binders = @($line | Select-Object -Skip 2 -First $count)
@@ -379,7 +411,8 @@ function Read-Program([scriptblock] $Program, $world) {
         $levels = @(Get-DeclaredLevels @($candidate.Term, $goal)) + $candidate.Levels
         $symbol = [Symbol]::new($name, $levels)
         $symbol.Implicit = $candidate.Levels.Length
-        $names.Add($name, (Add-Definition $symbol $candidate.Term $goal))
+        $kind = $command -ceq 'opaque' ? 'Opaque' : 'Def'
+        $names.Add($name, (Add-Definition $symbol $candidate.Term $goal $kind $marked))
     }
     return ,$entries
 }

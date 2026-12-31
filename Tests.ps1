@@ -345,4 +345,75 @@ Assert-Rejected 'Conflicting universe' {
     check (same Prop Type)
 }
 & "$PSScriptRoot/Induction.ps1"
+
+# These are ordinary proofs. No axiom for funext or excluded middle is installed.
+$ext, $em, $roundTrip, $chosen, $result = Invoke-DT {
+    use Logic
+    verdict funext
+    verdict Classical.em
+    type N : Type = { Z : N; S (n N) : N }
+    let R (x N) (y N) = (Eq N x y)
+    let mk = (Quot.mk N R)
+    let lift = (Quot.lift N R N (fn x => x) (fn x y h => h))
+    opaque roundTrip (q (Quot N R)) : (Eq (Quot N R) (mk (lift q)) q) = (
+        Quot.ind N R (fn q => (Eq (Quot N R) (mk (lift q)) q)) (fn x => (Refl (Quot N R) (mk x))) q
+    )
+    verdict roundTrip
+    noncomputable let chosen = (Classical.choice N (Intro N Z))
+    verdict chosen
+    let beta : (Eq N (lift (mk 2)) 2) = { rfl }
+    opaque two : N = (lift (mk 2))
+    run (let proof = (Classical.em False) in two)
+}
+if ($ext -notmatch 'PROVED  funext' -or $ext -notmatch '(?s)Axioms +1.*\[Logic\] Quot.sound') { throw $ext }
+if ($em -notmatch 'PROVED  Classical.em' -or $em -notmatch 'Axioms +3' -or
+    $em -notmatch '(?s)Classical.choice.*propext.*Quot.sound.*TCB') { throw $em }
+if ($roundTrip -notmatch 'Axioms +0' -or $roundTrip -notmatch 'Quot.ind') { throw $roundTrip }
+if ($chosen -notmatch 'Marked noncomputable' -or $chosen -notmatch 'Classical.choice') { throw $chosen }
+if ("$result" -ne '(S (S Z))') { throw 'Wrong quotient or opaque lowering' }
+
+# Trace dependencies in types and sealed bodies, including specialized constants.
+$assumed, $proved = Invoke-DT {
+    universe u
+    axiom P : Prop
+    axiom unused : P
+    axiom post (A (Sort u)) : P
+    opaque lemma : P = (post Type)
+    let result : P = lemma
+    verdict post
+    verdict result
+}
+if ($assumed -notmatch 'ASSUMED  post') { throw $assumed }
+if ($proved -notmatch 'PROVED  result' -or $proved -notmatch 'Spec +P' -or
+    $proved -notmatch 'Axioms +2' -or $proved -notmatch '\[user\] post' -or $proved -match 'unused') { throw $proved }
+
+Assert-Rejected 'Expected a declaration' { primitive Quot : Type }
+Assert-Rejected 'Expected a type' { type N : Type = { Z : N }; axiom lie : Z }
+Assert-Rejected 'Type mismatch' { opaque bad : Type = Type }
+Assert-Rejected 'Type mismatch' {
+    type N : Type = { Z : N }
+    opaque x : N = Z
+    type F : (arr N Type) = { C : (F Z) }
+    let bad : (F x) = C
+}
+Assert-Rejected 'noncomputable' { type N : Type = {}; axiom x : N; let y = x }
+Assert-Rejected 'noncomputable' {
+    type N : Type = { Z : N }
+    type P : (arr N Prop) = { Wrap (n N) : (P n) }
+    axiom x : N
+    axiom p : (P x)
+    run (match p N { Wrap k => k })
+}
+Assert-Rejected 'noncomputable' { type N : Type = {}; axiom x : N; noncomputable opaque y = x; run y }
+Assert-Rejected 'noncomputable' {
+    use Logic
+    type N : Type = { Z : N }
+    run (Classical.choice N (Intro N Z))
+}
+Assert-Rejected 'Type mismatch' {
+    use Logic
+    type N : Type = { Z : N; S (x N) : N }
+    let all (x N) (y N) = (Eq N Z Z)
+    let bad = (Quot.lift N all N (fn x => x) (fn x y h => h))
+}
 'All tests passed'

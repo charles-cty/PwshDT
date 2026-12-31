@@ -134,10 +134,12 @@ function Get-Instance($symbol, $levels) {
     $map = @{}
     for ($i = 0; $i -lt $levels.Length; $i++) { $map[$symbol.Levels[$i]] = $levels[$i] }
     $decl = $world[$symbol]
-    if ($decl.Kind -eq 'Def') {
+    if ($decl.Kind -notin 'Ctor','Family') {
         $key = [Symbol]::new($symbol.Name, $levels)
         $key.Origin = $symbol
-        return Add-Definition $key (Set-Levels $decl.Body $map) (Set-Levels $decl.Type $map)
+        $type = Set-Levels $decl.Type $map
+        if (!$decl['Body']) { return Add-Postulate $key $type $decl.Kind $decl.Standard }
+        return Add-Definition $key (Set-Levels $decl.Body $map) $type $decl.Kind $decl.Noncomputable
     }
     if ($decl.Kind -eq 'Ctor') {
         $family = Get-Instance $decl.Parent $levels
@@ -178,6 +180,7 @@ function Select-Instance($head, $arguments, $scope, $goal) {
     $type = $decl.Type
     $map = @{}
     $unknown = @{}
+    $types = @{}
     foreach ($arg in $arguments) {
         if ($type.Kind -ne 'Pi') { break }
         $domain = $type.Kids[0]
@@ -189,7 +192,15 @@ function Select-Instance($head, $arguments, $scope, $goal) {
                 $unknown[$binder] = $target
                 continue
             }
-            $level = Get-SortLevel (Expand-Term $arg $scope).Type
+            $actual = Expand-Term $arg $scope
+            $types[$binder] = $actual.Term
+            $level = Get-SortLevel $actual.Type
+        } elseif ($domain.Kind -eq 'Pi' -and $types[$domain.Kids[0]] -and
+                  $domain.Kids[1].Kind -eq 'Sort' -and $domain.Kids[1].Data -is [Level] -and $arg.Kind -ne 'Hole') {
+            # Infer the result universe of a family B : A -> Sort v, as in funext.
+            $target = $domain.Kids[1].Data
+            $family = New-Node Pi $domain.Data @($types[$domain.Kids[0]], (New-Hole @()))
+            $level = Get-SortLevel (Get-Head (Expand-Term $arg $scope $family).Type).Kids[1]
         } elseif ($unknown[$domain] -and $arg.Kind -notin 'Hole','Lam','Rfl') {
             $target = $unknown[$domain]
             $level = Get-Sort (Expand-Term $arg $scope).Type $scope

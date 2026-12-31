@@ -10,7 +10,21 @@ function Open-Closure($closure, $arg) {
 function Apply-Value($fn, $arg) {
     if ($fn.Kind -eq 'Recur') { return Invoke-Eliminator $fn.Data $arg $fn.Kids }
     if ($fn.Kind -eq 'Lambda') { return Open-Closure $fn $arg }
-    New-Node App $null @($fn, $arg)
+    # A lift or induction reduces only on a constructed quotient. Keep
+    # neutral arguments intact so the equation also holds under binders.
+    $call = New-Node App $null @($fn, $arg)
+    if ($fn.Kind -ne 'App' -or $arg.Kind -ne 'App') { return $call }
+    $q = Get-Spine $arg
+    if ($q.Head.Kind -ne 'Const' -or $q.Arguments.Length -ne 3 -or
+        $world[$q.Head.Data].Kind -ne 'Quot.mk') { return $call }
+    $app = Get-Spine $fn
+    if ($app.Head.Kind -ne 'Const') { return $call }
+    $kind = $world[$app.Head.Data].Kind
+    if (($kind -eq 'Quot.lift' -and $app.Arguments.Length -eq 5) -or
+        ($kind -eq 'Quot.ind' -and $app.Arguments.Length -eq 4)) {
+        return Apply-Value $app.Arguments[3] $q.Arguments[2]
+    }
+    $call
 }
 
 function Invoke-Eliminator($rule, $major, $minors) {
@@ -114,7 +128,7 @@ function Get-Head($term) {
     if ($term.Kind -in 'Pi','Sort','Lam') { return $term }
     $head = $term
     while ($head.Kind -eq 'App') { $head = $head.Kids[0] }
-    if ($head.Kind -eq 'Const' -and $world[$head.Data].Kind -ne 'Def') { return $term }
+    if ($head.Kind -eq 'Const' -and $world[$head.Data].Kind -notin 'Def','Quot.lift','Quot.ind') { return $term }
     ConvertTo-Term (Get-Value $term)
 }
 

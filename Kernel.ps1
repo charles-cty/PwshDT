@@ -29,7 +29,7 @@ function Test-Logical($type, $scope) {
     }
     if ($head.Kind -eq 'Sort') { return $true }
     $root = (Get-Spine $head).Head
-    if ($root.Kind -eq 'Const') { return $world[$root.Data].Sort -eq 0 }
+    if ($root.Kind -eq 'Const' -and $world[$root.Data].Kind -eq 'Family') { return $world[$root.Data].Sort -eq 0 }
     (Get-Sort $head $scope) -eq 0
 }
 
@@ -104,13 +104,26 @@ function Get-TermType($term, $scope, $erase = $null) {
 
 # Only the kernel extends the environment. A source definition and each
 # universe specialization pass through the same admission rule.
-function Add-Definition($symbol, $body, $signature = $null) {
+function Add-Postulate($symbol, $signature, $kind, $standard) {
+    $null = Get-Sort $signature @{}
+    $world.Add($symbol, @{
+        Kind = $kind
+        Type = $signature
+        Standard = $standard
+        Noncomputable = $kind -eq 'Axiom'
+    })
+    New-Node Const $symbol
+}
+
+function Add-Definition($symbol, $body, $signature = $null, $kind = 'Def', $marked = $false) {
     if ($signature) { $null = Get-Sort $signature @{} }
     $erase = @{}
     $actual = Get-TermType $body @{} $erase
     if ($signature) { Assert-Equal $actual $signature }
+    if (!$marked) { Assert-Computable $body $erase }
     $world.Add($symbol, @{
-        Kind = 'Def'
+        Kind = $kind
+        Noncomputable = $marked
         Type = $signature ?? $actual
         Body = $body
         Erase = $erase
@@ -321,4 +334,21 @@ function Get-BranchCode($plan, $term, $scope, $erase) {
         @{ Tag = $ctor.Number; Slots = $slots; Body = $body }
     })
     @{ Major = $major; Self = $self; Branches = $branches }
+}
+
+# Follow exactly the live operands of the emitted program. In particular,
+# an equality proof is erased, but an index recovered by a match can be live.
+function Assert-Computable($term, $erase) {
+    $layout = $erase[$term]
+    if ($layout -is [bool]) { return }
+    if ($term.Kind -eq 'Const' -and $world[$term.Data]['Noncomputable']) {
+        throw "Execution depends on $term. Mark the definition noncomputable."
+    }
+    if ($term.Kind -eq 'Lam') { return Assert-Computable $term.Kids[1] $erase }
+    if ($layout) {
+        Assert-Computable $layout.Major $erase
+        foreach ($arm in $layout.Branches) { Assert-Computable $arm.Body $erase }
+    } else {
+        foreach ($kid in $term.Kids) { Assert-Computable $kid $erase }
+    }
 }

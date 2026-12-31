@@ -124,9 +124,22 @@ class Term {
             }
             Var { return $names[$this] ?? $this.Data }
             Meta { return '_' }
-            Const { return $this.Data.Name }
+            Const {
+                if ($names['explicit'] -and $this.Data.Levels.Length) {
+                    return "(at $($this.Data.Name) $($this.Data.Levels -join ' '))"
+                }
+                return $this.Data.Name
+            }
+        }
+        if ($names['explicit'] -and $this.Kind -eq 'App') {
+            $app = Get-Spine $this
+            $parts = @($app.Head) + $app.Arguments
         }
         $items = foreach ($part in $parts) { $part.Format($names) }
+        if ($names['explicit'] -and $this.Kind -eq 'Elim') {
+            $op = $this.Data.Induct ? 'fold' : 'match'
+            return "($op $($this.Data.Family) $($this.Data.Focus) $($items -join ' '))"
+        }
         if ($this.Kind -eq 'App') { return "($($items -join ' '))" }
         return "($($this.Kind) $($items -join ' '))"
     }

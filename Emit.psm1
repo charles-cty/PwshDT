@@ -89,6 +89,13 @@ class Emitter {
             })
             $body = New-Abstraction Lam $decl.Binders (New-Node Pack $decl $fields)
             $method = $this.Compile($body, @{}, $null)
+        } elseif ($decl.Kind -in 'Quot.mk','Quot.lift') {
+            # Represent a quotient by its representative. The kernel
+            # has already checked that the lifted function respects r.
+            $binders = (Get-Telescope $decl.Type).Binders
+            $body = $binders[-1].Variable
+            if ($decl.Kind -eq 'Quot.lift') { $body = New-Application $binders[3].Variable $body }
+            $method = $this.Compile((New-Abstraction Lam $binders $body), @{}, $null)
         } else { $method = $this.Compile($decl.Body, $decl.Erase, $null) }
         $field = $this.Program.DefineField($method.Name, [object], 'Private,Static,InitOnly')
         $this.Init.Emit([OpCodes]::Call, $method)
