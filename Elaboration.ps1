@@ -167,22 +167,6 @@ function New-MissingBranch($ctor, $target, $scope) {
     New-Abstraction Lam $tel.Binders $id
 }
 
-function Contains-Term($term, $needle) {
-    if ($term -eq $needle) { return $true }
-    foreach ($kid in $term.Kids) { if (Contains-Term $kid $needle) { return $true } }
-    $false
-}
-
-function Is-DependentCase($plan, $goal) {
-    if (!$goal) { return $false }
-    foreach ($index in ($plan.Arguments | Select-Object -Skip $plan.Params.Length)) {
-        foreach ($kid in @($index) + @($index.Kids)) {
-            if (Contains-Term $goal $kid) { return $true }
-        }
-    }
-    $false
-}
-
 function Expand-Case($term, $scope, $goal) {
     $major = Expand-Term $term.Kids[0] $scope
     $surface = $term.Data.Clone()
@@ -196,7 +180,10 @@ function Expand-Case($term, $scope, $goal) {
     if ($null -ne $surface.Rows) { Get-PatternArms $surface $term.Kids[0] $plan }
     $absurd = [object]::new()
     $missing = !$surface.Open -and $plan.Branches.Length -gt $surface.Arms.Count
-    $refine = ($missing -or $surface.Refine -or ($null -ne $surface.Rows -and @($surface.Rows).Count -eq 1 -and (Is-DependentCase $plan $goal))) -and $surface.Constant -and (!$rule.Induct -or $plan.Cases.Length -eq 1)
+    $dependent = $goal -and $surface.Rows -and !$surface.Rec -and $term.Kids[1].Kind -eq 'Hole' -and
+        (Test-Dependency $goal (@($major.Term) + @($plan.Arguments | Select-Object -Skip $plan.Params.Length)))
+    $refine = ($missing -or $surface.Refine -or $dependent) -and $surface.Constant -and
+        (!$rule.Induct -or $plan.Cases.Length -eq 1)
     if ($missing -and (!$refine -or $plan.Binders.Length -eq 1)) { throw "Incomplete branches for $family" }
     $tags = @($plan.Branches.ForEach({ $_.Ref.Data.Name }))
     foreach ($name in $surface.Arms.Keys) {

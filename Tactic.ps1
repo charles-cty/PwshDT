@@ -1,7 +1,7 @@
 # A sequence holds native syntax. Resolve its arguments only when the
 # step runs, after preceding introductions have extended the scope.
 function Read-Steps($block) {
-    foreach ($words in @(Read-Commands $block -Tactic)) {
+    foreach ($words in @(Read-Commands $block)) {
         if ($words[0].Extent.Text -ceq 'intros' -and $words.Count -gt 1) {
             foreach ($word in $words[1..($words.Count - 1)]) {
                 @{ Op = 'Call'; Action = 'intro'; Words = @($words[0], $word) }

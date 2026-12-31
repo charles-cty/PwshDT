@@ -44,25 +44,25 @@ function Read-Source($block) {
 }
 
 # Keep the native AST and extents up to elaboration. Never invoke a user block.
-function Read-Commands([ScriptBlockAst] $block, [switch] $Tactic) {
+function Read-Commands([ScriptBlockAst] $block) {
     if ($block.ParamBlock -or $block.BeginBlock -or $block.ProcessBlock -or
         $block.CleanBlock -or $block.DynamicParamBlock -or $block.UsingStatements.Count -or
         !$block.EndBlock.Unnamed -or $block.EndBlock.Traps) { throw 'Expected a command block' }
-    foreach ($statement in $block.EndBlock.Statements) { Read-Words $statement -Tactic:$Tactic }
+    foreach ($statement in $block.EndBlock.Statements) { Read-Words $statement }
 }
 
-function Read-Words($pipeline, [switch] $Tactic) {
+function Read-Words($pipeline) {
     if ($pipeline -isnot [PipelineAst] -or $pipeline.PipelineElements.Count -ne 1 -or
         $pipeline.Background) { throw "Expected one command at $pipeline" }
     $command = $pipeline.PipelineElements[0]
     if ($command -isnot [CommandAst] -or $command.Redirections.Count -or
-        ($command.InvocationOperator -ne 'Unknown' -and !($Tactic -and $command.InvocationOperator -eq 'Ampersand'))) { throw "Unsupported command $command" }
+        $command.InvocationOperator -ne 'Unknown') { throw "Unsupported command $command" }
     return ,$command.CommandElements
 }
 
 function Assert-Name($name) {
     if ($name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z' -or
-        $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','fold','returns','attempt') {
+        $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','fold','returns') {
         throw "Invalid name $name"
     }
 }
@@ -126,7 +126,7 @@ function Read-Case($words, $names) {
     $info = @{
         Constant = $true
         Induct = $words[0].Extent.Text -cin 'fold','induction'
-        Refine = $words[0].Extent.Text -cin 'refine','cases','induction'
+        Refine = $words[0].Extent.Text -cin 'cases','induction'
         Open = $words.Count -eq 2 -and $words[0].Extent.Text -cin 'cases','induction'
         Motives = $null
         Rows = $null
@@ -246,7 +246,7 @@ function Read-Call($command, $names) {
             $body = Read-Expression $words[-1] $locals
             return New-Node Let $var @($value, $body)
         }
-        { $_ -cin 'fold', 'match','refine' } { return Read-Case $words $names }
+        { $_ -cin 'fold','match' } { return Read-Case $words $names }
     }
     # The call operator allows an expression, including a lambda, in function position.
     $head = Read-Expression $words[0] $names
@@ -382,7 +382,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     $sites = @{}
     $readingPattern = $false
     $captures = [hashtable]::new([StringComparer]::Ordinal)
-    if ($mode -ne 'Program') { $Tactics = @{} }
+    if ($mode -notin 'Program','Module') { $tactics = New-Registry }
     $refining = $false
     $scripts = $null
     $entries = [Collections.Generic.List[object]]::new()
@@ -415,6 +415,11 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
                 if ($key -cin $logicExports) { $names.Add($key, $imports[$key]) }
                 else { $world[$imports[$key].Data].Private = $true }
             }
+            continue
+        }
+        if ($command -ceq 'tactic') {
+            if ($line.Count -ne 3 -or $line[2] -isnot [ScriptBlockExpressionAst]) { throw 'Expected tactic name { steps }' }
+            Add-Tactic $name.Extent.Text (Read-Quotation $line[2].ScriptBlock)
             continue
         }
         if ($command -ceq 'universe') {
@@ -492,7 +497,8 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     return ,$entries
 }
 
-function Invoke-DT([scriptblock] $Program, [hashtable] $Tactics = @{}) {
+function Invoke-DT([scriptblock] $Program, [Alias("Tactics")] [hashtable[]] $Libraries = @()) {
+    $tactics = New-Registry $Libraries
     $world = @{}
     $computed = @{}
     $entries = Read-Program $Program $world

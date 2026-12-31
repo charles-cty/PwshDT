@@ -1,8 +1,31 @@
 # Quotation reads syntax. Only an explicit extension or continuation
 # runs host code. The callback must return one term or one computation.
 class Tactic {
+    [string] $Source
     [object[]] $Steps
     Tactic([object[]] $steps) { $this.Steps = $steps }
+}
+
+function Add-Tactic($name, $value) {
+    Assert-Name $name
+    if ($tactics.ContainsKey($name) -or $name -cin 'intro','intros','assumption','constructor','rfl','fail',
+        'refine','exact','apply','cases','induction','splice','lazymatch','multimatch','choose','first',
+        'once','attempt','repeat','progress','focus','solve','all_goals') { throw "Duplicate tactic $name" }
+    $tactics.Add($name, $value)
+}
+
+function New-Registry($libraries) {
+    $tactics = [hashtable]::new([StringComparer]::Ordinal)
+    foreach ($library in $libraries) {
+        foreach ($key in $library.Keys) { Add-Tactic $key $library[$key] }
+    }
+    $tactics
+}
+
+function Read-Quotation($block) {
+    $quote = [Tactic]::new(@(Read-Steps $block))
+    $quote.Source = $block.Extent.Text
+    $quote
 }
 
 function New-DTTactic([scriptblock] $Script, [hashtable] $Bindings = @{}, [scriptblock] $Then) {
@@ -50,7 +73,7 @@ function New-Context {
 }
 
 function Invoke-Extension($extension, $arguments) {
-    if ($mode -ne 'Program' -or !$extension) { throw "Unknown tactic $op" }
+    if (!$extension -or ($extension -is [scriptblock] -and $mode -notin 'Program','Module')) { throw "Unknown tactic $op" }
     $result = if ($extension -is [scriptblock]) {
         & $extension (New-Context) @arguments
     } else { $extension }

@@ -153,3 +153,16 @@ Invoke-DT {
         first { exact (f _) } { exact h }
     }
 }
+
+Invoke-DT {
+    tactic finish { intros; first { assumption } { rfl } }
+    tactic introduce { intro }
+    let localTactic (P Prop) : (arr P P) = { introduce; finish }
+}
+
+Invoke-DT -Tactics @{ openGoal = New-DTTactic { intro } }, @{ closeGoal = New-DTTactic { assumption } } {
+    let composed (P Prop) : (arr P P) = { openGoal; closeGoal }
+}
+Assert-Rejected 'Duplicate tactic' { tactic intro { fail } }
+Assert-Rejected 'Duplicate tactic' { tactic foo { fail }; tactic foo { rfl } }
+Assert-Rejected 'Unsupported command' { let bad : Prop = { & try { fail } } }
