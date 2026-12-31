@@ -79,7 +79,9 @@ class Emitter {
         $decl = $this.World[$sym]
         if ($decl.Kind -eq 'Ctor') {
             $binders = (Get-Telescope $decl.Type).Binders
-            $fields = @($binders.ForEach('Variable') | Select-Object -Skip $decl.Offset)
+            $fields = @(for ($i = 0; $i -lt $decl.Fields.Length; $i++) {
+                if ($decl.Fields[$i] -ge 0) { $binders[$decl.Offset + $i].Variable }
+            })
             $body = New-Abstraction Lam $binders (New-Node Pack $decl $fields)
             $method = $this.Compile($body, @{}, $null)
         } else { $method = $this.Compile($decl.Body, $decl.Erase, $null) }
@@ -105,7 +107,8 @@ class Emitter {
     # Preserve arity across instantiations. Types and proofs occupy null slots.
     [void] Emit($frame, [Term] $term) {
         $il = $frame.IL
-        if ($frame.Erase[$term]) {
+        $layout = $frame.Erase[$term]
+        if ($layout -is [bool]) {
             $il.Emit([OpCodes]::Ldnull)
             return
         }
@@ -138,9 +141,11 @@ class Emitter {
                 $il.Emit([OpCodes]::Newobj, $this.Closure.GetConstructors()[0])
             }
             Let {
-                $this.Emit($frame, $parts[0])
-                $local = $frame.Locals[$term.Data] = $il.DeclareLocal([object])
-                $il.Emit([OpCodes]::Stloc, $local)
+                if ($frame.Erase[$parts[0]] -isnot [bool]) {
+                    $this.Emit($frame, $parts[0])
+                    $local = $frame.Locals[$term.Data] = $il.DeclareLocal([object])
+                    $il.Emit([OpCodes]::Stloc, $local)
+                }
                 $this.Emit($frame, $parts[1])
             }
             App {
@@ -155,10 +160,18 @@ class Emitter {
                     $method = $this.Compile($term, $frame.Erase, $frame)
                     $this.Emit($frame, $parts[0])
                     $il.Emit([OpCodes]::Call, $method)
-                } elseif ($family.Constructors.Length) {
-                    # The kernel permits only a fieldless singleton or an empty proof here.
+                } elseif ($family.Singleton -and !$family.Constructors[0].Recursive.Length) {
                     $this.Emit($frame, $parts[2])
-                } else { $this.Unreachable($il) }
+                    foreach ($arg in $layout) {
+                        $il.Emit([OpCodes]::Castclass, $this.Closure)
+                        if ($arg) { $this.Emit($frame, $arg) }
+                        else { $il.Emit([OpCodes]::Ldnull) }
+                        $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
+                    }
+                } else {
+                    # An empty family or one recursive constructor has no finite proof.
+                    $this.Unreachable($il)
+                }
             }
             default { throw "Cannot lower $($term.Kind)" }
         }
@@ -170,6 +183,10 @@ class Emitter {
     }
 
     [void] Field([ILGenerator] $il, [int] $index) {
+        if ($index -lt 0) {
+            $il.Emit([OpCodes]::Ldnull)
+            return
+        }
         $il.Emit([OpCodes]::Ldarg_1)
         $il.Emit([OpCodes]::Castclass, [DtValue])
         $il.Emit([OpCodes]::Callvirt, [DtValue].GetProperty('Fields').GetMethod)
@@ -189,16 +206,16 @@ class Emitter {
         foreach ($info in $ctors) {
             $il.MarkLabel($labels[$info.Tag])
             $this.Emit($frame, $term.Kids[2 + $info.Tag])
-            for ($i = 0; $i -lt $info.Arity - $info.Offset; $i++) {
+            foreach ($slot in $info.Fields) {
                 $il.Emit([OpCodes]::Castclass, $this.Closure)
-                $this.Field($il, $i)
+                $this.Field($il, $slot)
                 $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
             }
             if ($term.Data.Induct) {
                 foreach ($i in $info.Recursive) {
                     $il.Emit([OpCodes]::Castclass, $this.Closure)
                     $il.Emit([OpCodes]::Ldarg_0)
-                    $this.Field($il, $i)
+                    $this.Field($il, $info.Fields[$i])
                     $il.Emit([OpCodes]::Call, $method)
                     $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
                 }

@@ -34,8 +34,8 @@ function Test-Logical($type, $scope) {
     (Get-Sort $head $scope) -eq 0
 }
 
-# Optional output for one sealed tree. Never use it to skip a check.
-# The tree has fresh binders. Shared leaves are constants or their bound variables.
+# The optional erasure table maps logical terms to true and singleton
+# eliminations to their runtime arguments. It never authorizes a check.
 function Get-TermType($term, $scope, $erase = $null) {
     $parts = $term.Kids
     $actual = switch ($term.Kind) {
@@ -85,8 +85,23 @@ function Get-TermType($term, $scope, $erase = $null) {
                 $scope = Add-Local $scope $binder.Variable $binder.Domain
                 $type = $type.Open($binder.Variable)
             }
-            Assert-Elimination $plan (Get-SortLevel $type)
+            $level = Get-SortLevel $type
             $scope = $outer
+            if ($level -and !$plan.Info.Sort -and $ctors.Length) {
+                if (!$plan.Info.Singleton) { throw 'Cannot eliminate this proposition into data' }
+                if ($null -ne $erase) {
+                    # The proof disappears. Its data fields come from the indices
+                    # of the major premise, which may themselves need erasure.
+                    $erase[$term] = @(foreach ($index in $ctors[0].Fields) {
+                        if ($index -lt 0) { $null }
+                        else {
+                            $arg = $plan.Arguments[$index]
+                            $null = Get-TermType $arg $scope $erase
+                            $arg
+                        }
+                    })
+                }
+            }
             foreach ($ctor in $ctors) {
                 $goal = Get-BranchType $ctor $plan.Params $parts[1] $term.Data.Induct
                 Assert-Equal (Get-TermType $parts[2 + $ctor.Tag] $scope $erase) $goal
@@ -156,10 +171,14 @@ function Complete-Family($family, $constructors) {
     if ($null -ne $info.Constructors) { throw "Already defined $family" }
     $params = @($info.Parameters.ForEach('Variable'))
     $ctors = @()
+    $info.Singleton = !$info.Sort -and $constructors.Length -eq 1
     foreach ($entry in $constructors) {
         $tel = Get-Telescope $entry.Type
         $locals = $info.Scope
         $recursive = @()
+        $fields = @()
+        $slot = 0
+        $result = (Get-Spine $tel.Tail).Arguments
         foreach ($binder in $tel.Binders) {
             $field = $binder.Domain
             $level = Get-Sort $field $locals
@@ -171,6 +190,18 @@ function Complete-Family($family, $constructors) {
                 Assert-FamilyUse $family $params $field
                 $recursive += $locals.Count - $params.Length
             }
+            # A field is erased (-1), stored in a data slot, or recovered
+            # from a literal index of a single-constructor proposition.
+            if (!$level) { $fields += -1 }
+            elseif (!$info.Sort) {
+                $index = [array]::IndexOf($result, $binder.Variable)
+                if ($index -lt 0) { $info.Singleton = $false }
+                $fields += $index
+            } elseif (Test-Logical $field $locals) { $fields += -1 }
+            else {
+                $fields += $slot
+                $slot++
+            }
             $locals = Add-Local $locals $binder.Variable $field
         }
         $null = Get-Sort $tel.Tail $locals
@@ -181,6 +212,7 @@ function Complete-Family($family, $constructors) {
             Type = New-Abstraction Pi $info.Parameters $entry.Type
             Tag = $ctors.Length
             Offset = $params.Length
+            Fields = $fields
             Recursive = $recursive
             Arity = $locals.Count
         }
@@ -228,18 +260,10 @@ function Get-Elimination($type) {
     $major = New-Application $family ($params + $variables)
     @{
         Type = $type
+        Arguments = $app.Arguments
         Family = $family
         Info = $info
         Params = $params
         Binders = $indices + @{ Variable = New-Node Var major; Domain = $major }
-    }
-}
-
-function Assert-Elimination($plan, $level) {
-    $ctors = $plan.Info.Constructors
-    if (!$plan.Info.Sort -and $level -and $ctors.Length) {
-        if ($ctors.Length -gt 1 -or $ctors[0].Arity -gt $plan.Params.Length) {
-            throw 'Cannot eliminate this proposition into data'
-        }
     }
 }

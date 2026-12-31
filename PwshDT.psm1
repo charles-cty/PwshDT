@@ -243,7 +243,7 @@ function Add-Family($names, $name, $binders, $annotation, $block) {
     foreach ($ctor in $info.Constructors) { $names.Add($ctor.Ref.Data.Name, $ctor.Ref) }
 }
 
-function Invoke-DT([scriptblock] $Program) {
+function Read-Program([scriptblock] $Program, $world) {
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
     $sites = @{}
@@ -255,7 +255,6 @@ function Invoke-DT([scriptblock] $Program) {
     }
     $scope = @{}
     $definitions = @{}
-    $world = @{}
     $templates = @{}
     $names = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Commands $Program.Ast)) {
@@ -268,7 +267,7 @@ function Invoke-DT([scriptblock] $Program) {
             $type = Get-TermType $term @{} $erase
             if ($command -ceq 'check') { $entries.Add((Get-Head $type).ToString()) }
             else {
-                if ($erase[$term]) { throw 'Use check for a type or proof' }
+                if ($erase[$term] -is [bool]) { throw 'Use check for a type or proof' }
                 $entries.Add(@{ Term = $term; Erase = $erase })
             }
             continue
@@ -304,6 +303,12 @@ function Invoke-DT([scriptblock] $Program) {
         }
         $names.Add($name, $ref)
     }
+    return ,$entries
+}
+
+function Invoke-DT([scriptblock] $Program) {
+    $world = @{}
+    $entries = Read-Program $Program $world
     if ($entries.Count) { Invoke-Core $entries $world }
 }
 
