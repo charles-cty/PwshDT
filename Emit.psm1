@@ -1,24 +1,30 @@
 using namespace System.Reflection
 using namespace System.Reflection.Emit
+using namespace System.Reflection.Metadata
+using namespace System.Reflection.Metadata.Ecma335
+using namespace System.Reflection.PortableExecutable
 using module ./Core.psm1
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-class DtValue {
+# Persisted methods use a framework type at every module boundary.
+# Keep the PowerShell view for display and inspection at the prompt.
+class DtValue : System.Tuple[int,string,object[]] {
     [int] $Tag
     [string] $Name
     [object[]] $Fields
 
-    DtValue([int] $tag, [string] $name, [object[]] $fields) {
+    DtValue([int] $tag, [string] $name, [object[]] $fields) : base($tag, $name, $fields) {
         $this.Tag = $tag
         $this.Name = $name
         $this.Fields = $fields
     }
 
-    # Constructor tags are local to a family. A mutual fold uses one
-    # switch over the disjoint union of the families.
-    [DtValue] Shift([int] $offset) {
-        return [DtValue]::new($this.Tag + $offset, $this.Name, $this.Fields)
+    static [object] View($value) {
+        if ($value -isnot [Tuple[int,string,object[]]]) { return $value }
+        $children = $value.Item3.Clone()
+        for ($i = 0; $i -lt $children.Length; $i++) { $children[$i] = [DtValue]::View($children[$i]) }
+        return [DtValue]::new($value.Item1, $value.Item2, $children)
     }
 
     [string] ToString() {
@@ -39,12 +45,15 @@ class Emitter {
     [hashtable] $World
     [ILGenerator] $Init
 
-    Emitter($world) {
+    [type] $Value = [Tuple[int,string,object[]]]
+    [type] $PackType = [DtValue]
+
+    Emitter($world, $assembly) {
         $this.World = $world
-        $name = [AssemblyName]::new('PwshDT')
-        $assembly = [AssemblyBuilder]::DefineDynamicAssembly($name, 'RunAndCollect')
+        if ($assembly -is [PersistedAssemblyBuilder]) { $this.PackType = $this.Value }
         $this.Program = $assembly.DefineDynamicModule('Code').DefineType('Program', 'Public')
-        $this.Init = $this.Program.DefineTypeInitializer().GetILGenerator()
+        $initMethod = $this.Program.DefineMethod('Initialize', 'Public,Static', [void], [type[]]@())
+        $this.Init = $initMethod.GetILGenerator()
     }
 
     # Emit the body first. Each free variable gets a slot on first use.
@@ -84,6 +93,11 @@ class Emitter {
     [FieldBuilder] Global([Symbol] $sym) {
         if ($this.Globals[$sym]) { return $this.Globals[$sym] }
         $decl = $this.World[$sym]
+        if ($decl['Runtime']) {
+            $slot = $this.Program.DefineField("in.$sym", [object], 'Public,Static')
+            $this.Globals[$sym] = $slot
+            return $slot
+        }
         if ($decl.Kind -eq 'Ctor') {
             $fields = @(for ($i = 0; $i -lt $decl.Fields.Length; $i++) {
                 if ($decl.Fields[$i] -ge 0) { $decl.Binders[$decl.Offset + $i].Variable }
@@ -98,7 +112,7 @@ class Emitter {
             if ($decl.Kind -eq 'Quot.lift') { $body = New-Application $binders[3].Variable $body }
             $method = $this.Compile((New-Abstraction Lam $binders $body), @{}, $null)
         } else { $method = $this.Compile($decl.Body, $decl.Erase, $null) }
-        $field = $this.Program.DefineField($method.Name, [object], 'Private,Static,InitOnly')
+        $field = $this.Program.DefineField($method.Name, [object], 'Public,Static')
         $this.Init.Emit([OpCodes]::Call, $method)
         $this.Init.Emit([OpCodes]::Stsfld, $field)
         $this.Globals[$sym] = $field
@@ -154,15 +168,24 @@ class Emitter {
             Const { $il.Emit([OpCodes]::Ldsfld, $this.Global($term.Data)) }
             Shift {
                 $this.Emit($frame, $parts[0])
-                $il.Emit([OpCodes]::Castclass, [DtValue])
+                $il.Emit([OpCodes]::Castclass, $this.Value)
+                $node = $il.DeclareLocal($this.Value)
+                $il.Emit([OpCodes]::Stloc, $node)
+                $il.Emit([OpCodes]::Ldloc, $node)
+                $il.Emit([OpCodes]::Callvirt, $this.Value.GetProperty('Item1').GetMethod)
                 $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data)
-                $il.Emit([OpCodes]::Callvirt, [DtValue].GetMethod('Shift'))
+                $il.Emit([OpCodes]::Add)
+                foreach ($item in 'Item2','Item3') {
+                    $il.Emit([OpCodes]::Ldloc, $node)
+                    $il.Emit([OpCodes]::Callvirt, $this.Value.GetProperty($item).GetMethod)
+                }
+                $il.Emit([OpCodes]::Newobj, $this.PackType.GetConstructors()[0])
             }
             Pack {
                 $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Tag)
                 $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Ref.Data.Name)
                 $this.Vector($frame, $parts)
-                $il.Emit([OpCodes]::Newobj, [DtValue].GetConstructors()[0])
+                $il.Emit([OpCodes]::Newobj, $this.PackType.GetConstructors()[0])
             }
             Lam {
                 $fn = $this.Compile($term, $frame.Erase, $frame)
@@ -200,8 +223,8 @@ class Emitter {
             return
         }
         $il.Emit([OpCodes]::Ldarg_1)
-        $il.Emit([OpCodes]::Castclass, [DtValue])
-        $il.Emit([OpCodes]::Callvirt, [DtValue].GetProperty('Fields').GetMethod)
+        $il.Emit([OpCodes]::Castclass, $this.Value)
+        $il.Emit([OpCodes]::Callvirt, $this.Value.GetProperty('Item3').GetMethod)
         $il.Emit([OpCodes]::Ldc_I4, $index)
         $il.Emit([OpCodes]::Ldelem_Ref)
     }
@@ -218,8 +241,8 @@ class Emitter {
         $il.Emit([OpCodes]::Stloc, $self)
         $labels = [Label[]]@(foreach ($ctor in $ctors) { $il.DefineLabel() })
         $il.Emit([OpCodes]::Ldarg_1)
-        $il.Emit([OpCodes]::Castclass, [DtValue])
-        $il.Emit([OpCodes]::Callvirt, [DtValue].GetProperty('Tag').GetMethod)
+        $il.Emit([OpCodes]::Castclass, $this.Value)
+        $il.Emit([OpCodes]::Callvirt, $this.Value.GetProperty('Item1').GetMethod)
         $il.Emit([OpCodes]::Switch, $labels)
         $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
         $il.Emit([OpCodes]::Throw)
@@ -246,17 +269,60 @@ class Emitter {
     }
 }
 
+# Link values by declaration name. Delegates can therefore cross load
+# contexts without binding a permanent assembly name in the host.
+function Initialize-Program($type, $world) {
+    foreach ($symbol in $world.Keys) {
+        $field = $world[$symbol]['Runtime']
+        if ($field) {
+            $slot = $type.GetField("in.$symbol")
+            if ($slot) { $slot.SetValue($null, $field.GetValue($null)) }
+        }
+    }
+    $null = $type.GetMethod('Initialize').Invoke($null, $null)
+}
+
+function Save-CoreModule($world, $symbols, $name, $bytes, $path) {
+    $builder = [PersistedAssemblyBuilder]::new([AssemblyName]::new($name), [object].Assembly, $null)
+    $emitter = [Emitter]::new($world, $builder)
+    foreach ($symbol in $symbols) {
+        $decl = $world[$symbol]
+        if ($decl.Kind -notin 'Def','Opaque','Ctor' -or $decl['Noncomputable']) { continue }
+        if ($decl.Kind -ne 'Ctor' -and $decl.Erase[$decl.Body] -is [bool]) { continue }
+        $slot = $emitter.Program.DefineField("out.$symbol", [object], 'Public,Static')
+        $emitter.Init.Emit([OpCodes]::Ldsfld, $emitter.Global($symbol))
+        $emitter.Init.Emit([OpCodes]::Stsfld, $slot)
+    }
+    $emitter.Init.Emit([OpCodes]::Ret)
+    $null = $emitter.Program.CreateType()
+
+    # Generate the IL and managed resource sections in the same PE.
+    $il = $data = $null
+    $metadata = $builder.GenerateMetadata([ref]$il, [ref]$data)
+    $resources = [BlobBuilder]::new()
+    $resources.WriteInt32($bytes.Length)
+    $resources.WriteBytes($bytes)
+    $null = $metadata.AddManifestResource('Public', $metadata.GetOrAddString('PwshDT'), [EntityHandle]::new(), 0)
+    $pe = [ManagedPEBuilder]::new([PEHeaderBuilder]::CreateLibraryHeader(), [MetadataRootBuilder]::new($metadata),
+        $il, $data, $resources, $null, $null, 0, [MethodDefinitionHandle]::new(), 'ILOnly', $null)
+    $image = [BlobBuilder]::new()
+    $null = $pe.Serialize($image)
+    [IO.File]::WriteAllBytes($path, $image.ToArray())
+}
+
 function Invoke-Core($entries, $world) {
     if (!$entries.Where({ $_ -isnot [string] }, 'First').Count) { return $entries }
-    $emitter = [Emitter]::new($world)
+    $assembly = [AssemblyBuilder]::DefineDynamicAssembly([AssemblyName]::new('PwshDT'), 'RunAndCollect')
+    $emitter = [Emitter]::new($world, $assembly)
     $outputs = foreach ($entry in $entries) {
         if ($entry -is [string]) { $entry }
         else { $emitter.Compile($entry.Term, $entry.Erase, $null) }
     }
     $emitter.Init.Emit([OpCodes]::Ret)
     $type = $emitter.Program.CreateType()
+    Initialize-Program $type $world
     foreach ($output in $outputs) {
         if ($output -is [string]) { $output }
-        else { $type.GetMethod($output.Name).CreateDelegate([Func[object]]).Invoke() }
+        else { [DtValue]::View($type.GetMethod($output.Name).CreateDelegate([Func[object]]).Invoke()) }
     }
 }
