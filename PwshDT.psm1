@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Kernel.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 
-# Read only command syntax. Never invoke a user block, even for a literal.
+# Keep the native AST and extents up to elaboration. Never invoke a user block.
 function Read-Commands([ScriptBlockAst] $block) {
     if ($block.ParamBlock -or $block.BeginBlock -or $block.ProcessBlock -or
         $block.CleanBlock -or $block.DynamicParamBlock -or $block.UsingStatements.Count -or
@@ -23,20 +23,11 @@ function Read-Words($pipeline) {
     $command = $pipeline.PipelineElements[0]
     if ($command -isnot [CommandAst] -or $command.Redirections.Count -or
         $command.InvocationOperator -ne 'Unknown') { throw "Unsupported command $command" }
-    $words = foreach ($word in $command.CommandElements) {
-        switch ($word) {
-            { $_ -is [StringConstantExpressionAst] } { $word.Value }
-            { $_ -is [ParenExpressionAst] } { Read-Words $word.Pipeline }
-            { $_ -is [ScriptBlockExpressionAst] } { $word.ScriptBlock }
-            { $_ -is [ConstantExpressionAst] -and $_.Value -is [int] } { $word.Value }
-            default { throw "Unsupported syntax $word" }
-        }
-    }
-    return ,@($words)
+    return ,$command.CommandElements
 }
 
 function Assert-Name($name) {
-    if ($name -isnot [string] -or $name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*\z' -or
+    if ($name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*\z' -or
         $name -cin 'Prop','Type','fn','pi','arr','let','match','fold','returns') {
         throw "Invalid name $name"
     }
@@ -45,11 +36,13 @@ function Assert-Name($name) {
 function Read-Abstraction($kind, $binders, $body, $names) {
     $locals = $names.Clone()
     $nodes = @(foreach ($binder in $binders) {
-        if ($binder -is [array] -and $binder.Length -eq 2) {
-            $name, $annotation = $binder
-            $type = Read-Expression $annotation $locals
+        if ($binder -is [ParenExpressionAst]) {
+            $pair = Read-Words $binder.Pipeline
+            if ($pair.Count -ne 2) { throw 'Expected (name type)' }
+            $name = $pair[0].Extent.Text
+            $type = Read-Expression $pair[1] $locals
         } elseif ($kind -eq 'Lam') {
-            $name = $binder
+            $name = $binder.Extent.Text
             $type = New-Node Hole $null
         } else { throw 'Expected a typed binder (name type)' }
         Assert-Name $name
@@ -64,14 +57,14 @@ function Read-Proof($block, $names) {
     if (!$steps.Length) { throw 'Empty proof' }
     $binders = @()
     foreach ($step in $steps) {
-        if ($step[0] -cne 'intro') { break }
-        if ($step.Length -ne 2) { throw 'Expected intro name' }
+        if ($step[0].Extent.Text -cne 'intro') { break }
+        if ($step.Count -ne 2) { throw 'Expected intro name' }
         $binders += $step[1]
     }
     if ($binders.Length -ne $steps.Length - 1) { throw 'Expected a final tactic' }
     $last = $steps[-1]
-    if ($last[0] -ceq 'exact' -and $last.Length -eq 2) { $body = $last[1] }
-    elseif ($last[0] -ceq 'rfl' -and $last.Length -eq 1) { $body = New-Node Rfl $null }
+    if ($last[0].Extent.Text -ceq 'exact' -and $last.Count -eq 2) { $body = $last[1] }
+    elseif ($last[0].Extent.Text -ceq 'rfl' -and $last.Count -eq 1) { $body = New-Node Rfl $null }
     else { throw 'Expected exact or rfl' }
     Read-Abstraction Lam $binders $body $names
 }
@@ -79,85 +72,165 @@ function Read-Proof($block, $names) {
 function Read-Case($words, $names) {
     $major = Read-Expression $words[1] $names
     $motive = New-Node Hole $null
-    $info = @{ Constant = $true; Names = @(); Induct = $words[0] -ceq 'fold' }
-    if ($words.Length -eq 4) {
+    $info = @{ Constant = $true; Names = @(); Induct = $words[0].Extent.Text -ceq 'fold' }
+    if ($words.Count -eq 4) {
         $result = $words[2]
-        if ($result -is [array] -and $result[0] -ceq 'returns') {
-            if ($result.Length -lt 4 -or $result[-2] -cne '=>') { throw 'Expected returns args => type' }
+        if ($result -is [ParenExpressionAst] -and $result.Pipeline.PipelineElements[0] -is [CommandAst] -and
+            $result.Pipeline.PipelineElements[0].GetCommandName() -ceq 'returns') {
+            $argsList = Read-Words $result.Pipeline
             $info.Constant = $false
-            $motive = Read-Abstraction Lam $result[1..($result.Length - 3)] $result[-1] $names
+            $motive = Read-Lambda $argsList $names
         } else { $motive = Read-Expression $result $names }
-    } elseif ($words.Length -ne 3) { throw 'Expected a value, optional result type and branches' }
-    $branches = @(foreach ($arm in @(Read-Commands $words[-1])) {
-        if ($arm.Length -lt 3 -or $arm[-2] -cne '=>') { throw 'Expected Constructor args => result' }
-        $info.Names += $arm[0]
-        $binders = @($arm | Select-Object -Skip 1 -First ($arm.Length - 3))
+    } elseif ($words.Count -ne 3) { throw 'Expected a value, optional result type and branches' }
+    $branches = @(foreach ($arm in @(Read-Commands $words[-1].ScriptBlock)) {
+        if ($arm.Count -lt 3 -or $arm[-2].Extent.Text -cne '=>') { throw 'Expected Constructor args => result' }
+        $info.Names += $arm[0].Extent.Text
+        $binders = @($arm | Select-Object -Skip 1 -First ($arm.Count - 3))
         Read-Abstraction Lam $binders $arm[-1] $names
     })
     New-Node Case $info (@($major, $motive) + $branches)
 }
 
-function Read-Expression($words, $names, [switch] $Explicit) {
-    if ($words -is [Term]) { return $words }
-    if ($words -is [ScriptBlockAst]) { return Read-Proof $words $names }
-    if ($words -is [string]) {
-        switch -CaseSensitive ($words) {
-            Prop { return New-Node Sort 0 }
-            Type { return New-Node Sort 1 }
-            _ { return New-Node Hole $null }
-        }
-        $symbol = $names[$words]
-        if (!$symbol) { throw "Unknown name $words" }
-        if (!$Explicit -and $symbol.Kind -eq 'Const' -and $world[$symbol.Data].Kind -eq 'Def' -and
-            $world[$symbol.Data].Implicit) { return New-Node Auto $symbol.Data }
-        return $symbol
+function Read-Lambda($words, $names) {
+    if ($words.Count -lt 4 -or $words[-2].Extent.Text -cne '=>') { throw 'Expected args => body' }
+    Read-Abstraction Lam $words[1..($words.Count - 3)] $words[-1] $names
+}
+
+function Read-Name($name, $names, $explicit = $false) {
+    switch -CaseSensitive ($name) {
+        Prop { return New-Node Sort 0L }
+        Type { return New-Node Sort 1L }
+        _ { return New-Node Hole $null }
     }
-    if ($words -isnot [array]) { throw "Invalid term $words" }
-    if ($words.Length -eq 1) { return Read-Expression $words[0] $names }
-    switch -CaseSensitive ($words[0]) {
+    $symbol = $names[$name]
+    if (!$symbol) { throw "Unknown name $name" }
+    if (!$explicit -and $symbol.Kind -eq 'Const' -and $world[$symbol.Data].Kind -eq 'Def' -and
+        $world[$symbol.Data].Implicit) { return New-Node Auto $symbol.Data }
+    $symbol
+}
+
+function Read-Call($command, $names) {
+    if ($command.Redirections.Count) { throw 'Redirection is not supported' }
+    if ($command -is [CommandExpressionAst]) { return Read-Expression $command.Expression $names }
+    if ($command -isnot [CommandAst] -or $command.InvocationOperator -eq 'Dot') {
+        throw "Unsupported command $command"
+    }
+    $words = $command.CommandElements
+    if ($words.Count -eq 1) { return Read-Expression $words[0] $names }
+    switch -CaseSensitive ($command.GetCommandName()) {
         Type {
-            if ($words.Length -ne 2 -or $words[1] -isnot [int] -or $words[1] -lt 0) {
+            if ($words.Count -ne 2 -or $words[1] -isnot [ConstantExpressionAst] -or
+                $words[1].Value -isnot [int] -or $words[1].Value -lt 0) {
                 throw 'Expected a nonnegative universe level'
             }
-            return New-Node Sort (1L + $words[1])
+            return New-Node Sort (1L + $words[1].Value)
         }
         arr {
-            if ($words.Length -lt 3) { throw 'Expected arr domain range' }
+            if ($words.Count -lt 3) { throw 'Expected arr domain range' }
             $term = Read-Expression $words[-1] $names
-            for ($i = $words.Length - 2; $i -gt 0; $i--) {
+            for ($i = $words.Count - 2; $i -gt 0; $i--) {
                 $domain = Read-Expression $words[$i] $names
                 $term = New-Node Pi (New-Node Var _) @($domain, $term)
             }
             return $term
         }
         pi {
-            if ($words.Length -lt 3) { throw 'Expected pi (name type) body' }
-            return Read-Abstraction Pi $words[1..($words.Length - 2)] $words[-1] $names
+            if ($words.Count -lt 3) { throw 'Expected pi (name type) body' }
+            return Read-Abstraction Pi $words[1..($words.Count - 2)] $words[-1] $names
         }
-        fn {
-            if ($words.Length -lt 4 -or $words[-2] -cne '=>') { throw 'Expected fn args => body' }
-            return Read-Abstraction Lam $words[1..($words.Length - 3)] $words[-1] $names
-        }
+        fn { return Read-Lambda $words $names }
         let {
-            if ($words.Length -ne 6 -or $words[2] -cne '=' -or $words[4] -cne 'in') {
+            if ($words.Count -ne 6 -or $words[2].Extent.Text -cne '=' -or $words[4].Extent.Text -cne 'in') {
                 throw 'Expected let name = value in body'
             }
-            Assert-Name $words[1]
+            $name = $words[1].Extent.Text
+            Assert-Name $name
             $value = Read-Expression $words[3] $names
             $locals = $names.Clone()
-            $var = $locals[$words[1]] = New-Node Var $words[1]
+            $var = $locals[$name] = New-Node Var $name
             $body = Read-Expression $words[5] $locals
             return New-Node Let $var @($value, $body)
         }
         { $_ -cin 'fold', 'match' } { return Read-Case $words $names }
-        default {
-            $head = Read-Expression $words[0] $names
-            $arguments = foreach ($word in $words[1..($words.Length - 1)]) {
-                Read-Expression $word $names
-            }
-            return New-Application $head $arguments
-        }
     }
+    # The call operator allows an expression, including a lambda, in function position.
+    $head = Read-Expression $words[0] $names
+    $arguments = foreach ($word in $words[1..($words.Count - 1)]) { Read-Expression $word $names }
+    New-Application $head $arguments
+}
+
+function Read-Pipeline($pipeline, $names) {
+    if ($pipeline -isnot [PipelineAst] -or $pipeline.Background) { throw "Unsupported pipeline $pipeline" }
+    $value = $null
+    foreach ($stage in $pipeline.PipelineElements) {
+        $fn = Read-Call $stage $names
+        $value = if ($value) { New-Application $fn $value } else { $fn }
+    }
+    $value
+}
+
+# Commas form right-associated pairs. Inside @() they separate list elements.
+# Constructor parameters are inferred from the fields and the expected type.
+function New-Literal($name, $fields, $names) {
+    $ctor = Read-Name $name $names
+    if ($ctor.Kind -ne 'Const' -or $world[$ctor.Data].Kind -ne 'Ctor') { throw "Expected constructor $name" }
+    $params = @(for ($i = 0; $i -lt $world[$ctor.Data].Offset; $i++) { New-Node Hole $null })
+    New-Application $ctor ($params + $fields)
+}
+
+function Read-Expression($node, $names, [switch] $Explicit) {
+    if ($node -is [Term]) { return $node }
+    $site.Current = $node.Extent
+    $result = switch ($node) {
+        { $_ -is [StringConstantExpressionAst] } { Read-Name $node.Value $names $Explicit }
+        { $_ -is [VariableExpressionAst] } { Read-Name $node.VariablePath.UserPath $names $Explicit }
+        { $_ -is [ParenExpressionAst] } { Read-Pipeline $node.Pipeline $names }
+        { $_ -is [ScriptBlockExpressionAst] } { Read-Proof $node.ScriptBlock $names }
+        { $_ -is [BinaryExpressionAst] } {
+            $ops = @{ Plus = 'add'; Minus = 'sub'; Multiply = 'mul'; Divide = 'div'; Rem = 'rem'
+                      Ieq = 'eq'; Ilt = 'lt'; Igt = 'gt'; And = 'and'; Or = 'or' }
+            $name = $ops[$node.Operator.ToString()]
+            if (!$name) { throw "Unsupported operator $($node.Operator)" }
+            $left = Read-Expression $node.Left $names
+            $right = Read-Expression $node.Right $names
+            New-Application (Read-Name $name $names) @($left, $right)
+        }
+        { $_ -is [UnaryExpressionAst] } {
+            $name = @{ Minus = 'neg'; Not = 'not'; Exclaim = 'not' }[$node.TokenKind.ToString()]
+            if (!$name) { throw "Unsupported operator $($node.TokenKind)" }
+            New-Application (Read-Name $name $names) (Read-Expression $node.Child $names)
+        }
+        { $_ -is [ArrayLiteralAst] } {
+            $items = $node.Elements
+            $pair = Read-Expression $items[-1] $names
+            for ($i = $items.Count - 2; $i -ge 0; $i--) {
+                $pair = New-Literal Pair @((Read-Expression $items[$i] $names), $pair) $names
+            }
+            $pair
+        }
+        { $_ -is [ArrayExpressionAst] } {
+            $items = @(foreach ($line in $node.SubExpression.Statements) {
+                if ($line -is [PipelineAst] -and $line.PipelineElements.Count -eq 1 -and
+                    $line.PipelineElements[0] -is [CommandExpressionAst] -and
+                    $line.PipelineElements[0].Expression -is [ArrayLiteralAst]) {
+                    foreach ($item in $line.PipelineElements[0].Expression.Elements) { Read-Expression $item $names }
+                } else { Read-Pipeline $line $names }
+            })
+            $list = New-Literal Nil @() $names
+            for ($i = $items.Length - 1; $i -ge 0; $i--) {
+                $list = New-Literal Cons @($items[$i], $list) $names
+            }
+            $list
+        }
+        { $_ -is [ConstantExpressionAst] -and $_.Value -is [int] -and $_.Value -ge 0 } {
+            $nat = Read-Name Z $names
+            for ($i = 0; $i -lt $node.Value; $i++) { $nat = New-Application (Read-Name S $names) $nat }
+            $nat
+        }
+        default { throw "Unsupported syntax $node" }
+    }
+    $sites[$result] = $node.Extent
+    $result
 }
 
 function Add-Family($names, $name, $binders, $annotation, $block) {
@@ -172,13 +245,13 @@ function Add-Family($names, $name, $binders, $annotation, $block) {
     }
     $ctors = @()
     foreach ($line in @(Read-Commands $block)) {
-        Assert-Name $line[0]
-        if ($line.Length -lt 3 -or $line[-2] -cne ':') { throw 'Expected constructor result type' }
-        $fields = @($line | Select-Object -Skip 1 -First ($line.Length - 3))
+        Assert-Name $line[0].Extent.Text
+        if ($line.Count -lt 3 -or $line[-2].Extent.Text -cne ':') { throw 'Expected constructor result type' }
+        $fields = @($line | Select-Object -Skip 1 -First ($line.Count - 3))
         $type = Read-Abstraction Pi $fields $line[-1] $locals
         $type = (Get-Checked $type -scope $scope).Term
-        $ctor = New-Constructor $family $line[0] $type $ctors.Length
-        $names.Add($line[0], $ctor.Ref)
+        $ctor = New-Constructor $family $line[0].Extent.Text $type $ctors.Length
+        $names.Add($line[0].Extent.Text, $ctor.Ref)
         $ctors += $ctor
     }
     $world[$family.Data].Constructors = $ctors
@@ -186,28 +259,37 @@ function Add-Family($names, $name, $binders, $annotation, $block) {
 
 function Invoke-DT([scriptblock] $Program) {
     # Private to this invocation. Local let values shadow this empty environment.
+    $site = @{ Current = $Program.Ast.Extent }
+    $sites = @{}
+    trap {
+        $where = $site.Current
+        $file = $where.File ?? '<script>'
+        throw "${file}:$($where.StartLineNumber):$($where.StartColumnNumber)  $($_.Exception.Message)"
+    }
     $definitions = @{}
     $world = @{}
     $names = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Commands $Program.Ast)) {
-        if ($line.Length -lt 2) { throw "Missing argument to $($line[0])" }
-        $command, $name = $line[0], $line[1]
-        if ($command -cin 'check','run' -and $line.Length -eq 2) {
+        $site.Current = $line[0].Extent
+        if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
+        $command, $name = $line[0].Extent.Text, $line[1]
+        if ($command -cin 'check','run' -and $line.Count -eq 2) {
             $checked = Get-Checked (Read-Expression $name $names -Explicit)
             if ($command -ceq 'check') { (Get-Head $checked.Type).ToString() }
             else { Invoke-Core $checked.Term $world }
             continue
         }
-        if ($command -cnotin 'type','let' -or $line.Length -lt 4 -or $line[-2] -cne '=') {
+        if ($command -cnotin 'type','let' -or $line.Count -lt 4 -or $line[-2].Extent.Text -cne '=') {
             throw 'Expected type, let, check or run'
         }
+        $name = $name.Extent.Text
         Assert-Name $name
-        $annotated = $line.Length -ge 6 -and $line[-4] -ceq ':'
-        $count = $line.Length - 4 - 2 * [int]$annotated
+        $annotated = $line.Count -ge 6 -and $line[-4].Extent.Text -ceq ':'
+        $count = $line.Count - 4 - 2 * [int]$annotated
         $binders = @($line | Select-Object -Skip 2 -First $count)
         if ($command -ceq 'type') {
             if (!$annotated) { throw 'Expected an inductive family signature' }
-            Add-Family $names $name $binders $line[-3] $line[-1]
+            Add-Family $names $name $binders $line[-3] $line[-1].ScriptBlock
             continue
         }
         $goal = if ($annotated) {

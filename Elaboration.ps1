@@ -111,6 +111,7 @@ function Expand-Case($term, $scope, $goal) {
 }
 
 function Expand-Term($term, $scope, $goal = $null) {
+    if ($sites[$term]) { $site.Current = $sites[$term] }
     $parts = $term.Kids
     $core = $term
     $actual = switch ($term.Kind) {
