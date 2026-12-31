@@ -11,6 +11,7 @@ $results = Invoke-DT {
     type Nat : Type = { Z : Nat; S (n Nat) : Nat }
     type Eq (A Type) (x A) : (arr A Prop) = { Refl : (Eq A x x) }
     let id : (pi (A Type) (arr A A)) = { intro T; intro x; exact x }
+    let idProp (P Prop) : (arr P P) = { intro h; exact h }
     let inc x = (S x)
     # Inferred type parameters are fresh at each use of a top-level let.
     let identity x = x

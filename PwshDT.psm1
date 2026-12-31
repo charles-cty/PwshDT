@@ -101,7 +101,7 @@ function Read-Abstraction($kind, $binders, $body, $names) {
 function Read-Proof($block, $names) {
     $steps = @(Read-Commands $block)
     if (!$steps.Length) { throw 'Empty proof' }
-    $binders = @(foreach ($step in ($steps | Select-Object -SkipLast 1)) {
+    $binders = @(foreach ($step in @($steps | Select-Object -SkipLast 1)) {
         if ($step.Count -ne 2 -or $step[0].Extent.Text -cne 'intro') { throw 'Expected intro name' }
         $step[1]
     })
