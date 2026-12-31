@@ -330,8 +330,7 @@ function Get-BranchCode($plan, $term, $scope, $erase) {
                 $argsAt += New-Abstraction Lam $path.Binders (New-Application $self $arg)
             }
         }
-        $body = New-Application $plan.Arms[$ctor.Number] $argsAt
-        @{ Tag = $ctor.Number; Slots = $slots; Body = $body }
+        @{ Tag = $ctor.Number; Slots = $slots; Arm = $plan.Arms[$ctor.Number]; Arguments = $argsAt }
     })
     @{ Major = $major; Self = $self; Branches = $branches }
 }
@@ -347,7 +346,10 @@ function Assert-Computable($term, $erase) {
     if ($term.Kind -eq 'Lam') { return Assert-Computable $term.Kids[1] $erase }
     if ($layout) {
         Assert-Computable $layout.Major $erase
-        foreach ($arm in $layout.Branches) { Assert-Computable $arm.Body $erase }
+        foreach ($branch in $layout.Branches) {
+            Assert-Computable $branch.Arm $erase
+            foreach ($arg in $branch.Arguments) { Assert-Computable $arg $erase }
+        }
     } else {
         foreach ($kid in $term.Kids) { Assert-Computable $kid $erase }
     }

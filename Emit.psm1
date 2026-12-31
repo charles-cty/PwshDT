@@ -60,6 +60,7 @@ class Emitter {
             Erase = $erase
             Locals = @{}
             Free = [Collections.Generic.List[Term]]::new()
+            Inline = if ($caller) { $caller.Inline.Clone() } else { @{} }
         }
         if ($caller -and $term.Kind -eq 'Elim') {
             $this.Branches($method, $term, $frame)
@@ -68,7 +69,7 @@ class Emitter {
                 $frame.Locals[$term.Data] = -1
                 $term = $term.Kids[1]
             }
-            $this.Emit($frame, $term)
+            $this.Emit($frame, $term, $true)
             $frame.IL.Emit([OpCodes]::Ret)
         }
         if ($frame.Free.Count) {
@@ -118,6 +119,11 @@ class Emitter {
 
     # Preserve arity across instantiations. Types and proofs occupy null slots.
     [void] Emit($frame, [Term] $term) {
+        $this.Emit($frame, $term, $false)
+    }
+
+    # Tail positions end immediately in ret, with no pending operands.
+    [void] Emit($frame, [Term] $term, [bool] $tail) {
         $il = $frame.IL
         $layout = $frame.Erase[$term]
         if ($layout -is [bool]) {
@@ -127,6 +133,10 @@ class Emitter {
         $parts = $term.Kids
         switch ($term.Kind) {
             Var {
+                if ($frame.Inline[$term]) {
+                    $this.Emit($frame, $frame.Inline[$term], $tail)
+                    return
+                }
                 $i = $frame.Locals[$term]
                 if ($null -eq $i) {
                     $i = $frame.Locals[$term] = $frame.Free.Count
@@ -165,17 +175,19 @@ class Emitter {
                     $local = $frame.Locals[$term.Data] = $il.DeclareLocal([object])
                     $il.Emit([OpCodes]::Stloc, $local)
                 }
-                $this.Emit($frame, $parts[1])
+                $this.Emit($frame, $parts[1], $tail)
             }
             App {
                 $this.Emit($frame, $parts[0])
                 $il.Emit([OpCodes]::Castclass, $this.Closure)
                 $this.Emit($frame, $parts[1])
+                if ($tail) { $il.Emit([OpCodes]::Tailcall) }
                 $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
             }
             Elim {
                 $method = $this.Compile($term, $frame.Erase, $frame)
                 $this.Emit($frame, $layout.Major)
+                if ($tail) { $il.Emit([OpCodes]::Tailcall) }
                 $il.Emit([OpCodes]::Call, $method)
             }
             default { throw "Cannot lower $($term.Kind)" }
@@ -218,7 +230,17 @@ class Emitter {
                 $this.Field($il, $branch.Slots[$var])
                 $il.Emit([OpCodes]::Stloc, $local)
             }
-            $this.Emit($frame, $branch.Body)
+            # Do not evaluate the induction hypotheses on entry. Bind the
+            # arm parameters to their operands so a final recursive call
+            # stays in tail position, even under a nested match or lambda.
+            $arm = $branch.Arm
+            foreach ($arg in $branch.Arguments) {
+                if ($arm.Kind -eq 'Lam') {
+                    $frame.Inline[$arm.Data] = $arg
+                    $arm = $arm.Kids[1]
+                } else { $arm = New-Application $arm $arg }
+            }
+            $this.Emit($frame, $arm, $true)
             $il.Emit([OpCodes]::Ret)
         }
     }

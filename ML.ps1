@@ -55,3 +55,21 @@ Assert-Rejected 'Incomplete branches' {
     type N : Type = { Z : N; S (n N) : N }
     let f (x N) : N = (match x { Z => Z; S (S k) => k })
 }
+
+# Build 2^18 successors with a shallow tree of calls. Traversal needs
+# bounded stack even through an indirect call in a branch under a let.
+$values = Invoke-DT {
+    type N : Type = { Z : N; S (n N) : N }
+    let twice (f (arr N N)) (x N) = (f (f x))
+    let eight (f (arr N N)) = (twice (twice (twice f)))
+    let build = (eight (eight (eight (eight (eight (eight S))))))
+    let rec root (x N) : N = (match x { Z => x; S k => (root k) })
+    let apply (f (arr N N)) (x N) = (f x)
+    let rec last (x N) (acc N) : N = (match x {
+        Z => acc
+        S k => (let y = x in (apply (fn a => (last k a)) y))
+    })
+    run (root (build Z))
+    run (last (build Z) Z)
+}
+if (($values -join ' ') -cne 'Z (S Z)') { throw 'Incorrect tail recursion' }

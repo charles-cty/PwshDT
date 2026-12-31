@@ -58,6 +58,8 @@ function Get-PatternArms($surface, $column, $plan) {
         $rec = $surface.Rec
         $rename = @{}
         if ($rec) {
+            # The major in the source body denotes this step's constructor.
+            $rename[$column] = New-Application $ctor.Ref ($plan.Params + $fields)
             $children = @{}
             foreach ($edge in $ctor.Recursive) {
                 $ih = New-Node Var ih
