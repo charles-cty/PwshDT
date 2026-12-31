@@ -143,3 +143,13 @@ Invoke-DT -Tactics @{ compute = $compute } {
     let inc (x N) = (S x)
     let selected : (arr N N) = { compute }
 }
+
+Invoke-DT {
+    universe u
+    type Equal (A (Sort u)) (x A) : (arr A Prop) = { Same : (Equal A x x) }
+    let refl (P Prop) : (Equal Prop P P) = { apply Same }
+    let stop (P Prop) (f (arr P P)) (h P) : P = {
+        repeat { apply f }
+        first { exact (f _) } { exact h }
+    }
+}

@@ -226,7 +226,7 @@ function Expand-Case($term, $scope, $goal) {
     @{ Term = $core; Type = $result }
 }
 
-function Expand-Term($term, $scope, $goal = $null) {
+function Expand-Term($term, $scope, $goal = $null, $instanceHint = $goal) {
     if ($sites[$term]) { $site.Current = $sites[$term] }
     if ($term.Kind -in 'App','Poly') {
         $call = Get-Spine $term
@@ -234,7 +234,7 @@ function Expand-Term($term, $scope, $goal = $null) {
             return Expand-Term (Expand-RecursiveCall $call) $scope $goal
         }
         if ($call.Head.Kind -eq 'Poly') {
-            $ref = Select-Instance $call.Head $call.Arguments $scope $goal
+            $ref = Select-Instance $call.Head $call.Arguments $scope $instanceHint
             $term = New-Application $ref $call.Arguments
         }
     }
@@ -337,9 +337,9 @@ function Expand-Term($term, $scope, $goal = $null) {
     @{ Term = $core; Type = $actual }
 }
 
-function Get-TypeHoles($term) {
-    if ($term.Kind -eq 'Meta' -and $term.Data.General) { $term.Data }
-    foreach ($part in $term.Kids) { Get-TypeHoles $part }
+function Get-Holes($term, $general = $true) {
+    if ($term.Kind -eq 'Meta' -and $term.Data.General -eq $general) { $term.Data }
+    foreach ($part in $term.Kids) { Get-Holes $part $general }
 }
 
 # Abstract only holes that did not escape into an enclosing binding.
@@ -348,7 +348,7 @@ function Expand-Binding($term, $scope) {
     $letDepth++
     $value = Expand-Term $term $scope
     $value.Levels = @()
-    foreach ($cell in @(Get-TypeHoles ($value.Type.Copy(@{}, $false)))) {
+    foreach ($cell in @(Get-Holes ($value.Type.Copy(@{}, $false)))) {
         if ($cell.Solution -or $cell.Depth -lt $letDepth) { continue }
         $n = $value.Levels.Length + 1
         $var = New-Node Var "T$n"
