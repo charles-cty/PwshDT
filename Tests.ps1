@@ -132,4 +132,96 @@ Assert-Rejected 'Type mismatch' {
     let lie : (Eq Nat Z (S Z)) = { rfl }
 }
 Assert-Rejected 'Unsupported syntax' { run $(throw 'executed') }
+
+& "$PSScriptRoot/Properties.ps1"
+
+# Keep the two sorts distinct. Girard's self-instantiation needs a
+# universe closed over itself. Its Prop analogue is legal and harmless.
+Assert-Rejected 'Type mismatch' {
+    let D = (pi (X Type) (arr X X))
+    let delta (x D) = (x D x)
+}
+Assert-Rejected 'Type mismatch' {
+    # Hurkens' encoding needs a small universe with a large product.
+    let largeProduct (A Type) (P (arr A Type)) : Type = (pi (X Type) (arr X X))
+}
+Assert-Rejected 'Type mismatch' {
+    let U = (Type 1)
+    let decode (x U) = x
+    let self : U = (decode U)
+}
+Assert-Rejected 'strictly positive' {
+    type False : Prop = {}
+    type D : Type = { Roll (neg (let A = D in (arr A False))) : D }
+}
+Assert-Rejected 'strictly positive' {
+    type False : Prop = {}
+    type D : Prop = { Mk (f (arr (arr D False) False)) : D }
+}
+Assert-Rejected 'Cannot eliminate' {
+    type Exists (P (arr Type Prop)) : Prop = { Ex (A Type) (p (P A)) : (Exists P) }
+    let witness (P (arr Type Prop)) (x (Exists P)) : Type = (match x { Ex A p => A })
+}
+Assert-Rejected 'Unknown name loop' {
+    type N : Type = { Z : N; S (x N) : N }
+    let loop (x N) : N = (fold x { Z => Z; S k ih => (loop x) })
+}
+Assert-Rejected 'escapes its scope' {
+    type T : Type = { A : T; B : T }
+    type Eq (A Type) (x A) : (arr A Prop) = { Refl : (Eq A x x) }
+    let use (z T) (e (Eq T z z)) = e
+    let bad = (let f = (fn (x T) (y T) => (Refl T _)) in (fn (b T) => (use b (f A B))))
+}
+Assert-Rejected 'Use check' { run Type }
+Assert-Rejected 'Use check' { type P : Prop = { Proof : P }; run Proof }
+Assert-Rejected 'Tests.ps1:\d+:\d+.*Unknown name' { run (missing Z) }
+
+$more = Invoke-DT {
+    type N : Type = { Z : N; S (x N) : N }
+    type P : Prop = { H : P }
+    type Same (x N) : (arr N Prop) = { Here : (Same x x) }
+    let refl : (Same Z Z) = { rfl }
+    let D = (pi (X Prop) (arr X X))
+    let self (x D) = (x D x)
+    let id x = x
+    let k (A Type) (B Type) (x A) (y B) = x
+    let outer (B Type) = (k B)
+    check outer
+    check (id H)
+    check (id Type)
+    check (arr (Type 2147483647) Type)
+    check (arr Type (Type 2147483647))
+    run (id (fn (x N) => x) Z)
+    run (let A = N in (let f = (fn (x A) => x) in (f Z)))
+
+    type List (A Type) : Type = { Nil : (List A); Cons (h A) (t (List A)) : (List A) }
+    type Prod (A Type) (B Type) : Type = { Pair (x A) (y B) : (Prod A B) }
+    let add (x N) (y N) : N = (fold x { S k ih => (S ih); Z => y })
+    let mul (x N) (y N) : N = (fold x { Z => Z; S k ih => (add y ih) })
+    let neg (x N) = (match x N { S k => k; Z => Z })
+    let f (x N) = ($x + 2 * $x)
+    run (f 1)
+    run (& (fn (x N) => (-$x)) 1)
+    run (Z | S | add 1)
+    run (0,1)
+    run @(0,1)
+
+    let const (x N) (unused N) (y N) = x
+    let shared = (const Z Z)
+    run shared
+    run shared
+    run (fn (x N) => x)
+}
+
+$expected = @(
+    "(pi (B Type) (pi (B' Type) (pi (x B) (pi (y B') B))))"
+    'P', '(Type 1)', '(Type 2147483648)', '(Type 2147483648)', 'Z', 'Z'
+    '(S (S (S Z)))', 'Z', '(S (S Z))', '(Pair Z (S Z))', '(Cons Z (Cons (S Z) Nil))'
+)
+for ($i = 0; $i -lt $expected.Count; $i++) {
+    if ($more[$i].ToString() -cne $expected[$i]) { throw "Result $i was $($more[$i])" }
+}
+if (![object]::ReferenceEquals($more[-3], $more[-2])) { throw 'Repeated global allocation' }
+if ($more[-1].Method.DeclaringType -ne $more[-2].Method.DeclaringType) { throw 'Separate assemblies' }
+if ($more[-2].Target.Length -ne 1 -or $null -ne $more[-1].Target) { throw 'Unexpected captures' }
 'All tests passed'
