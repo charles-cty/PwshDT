@@ -1,7 +1,9 @@
 # A hole has a telescope of permitted locals. Its occurrences supply
-# arguments in that order. A type hole can be generalized at a top-level let.
-function New-Hole([Term[]] $locals, [bool] $general = $false) {
-    $cell = [Hole]@{ Locals = $locals; General = $general }
+# arguments in that order. Depth counts enclosing let right-hand sides,
+# independently of the binder context and the universe of a type.
+$letDepth = 0
+function New-Hole([Term[]] $locals, [bool] $general = $false, $depth = $letDepth) {
+    $cell = [Hole]@{ Locals = $locals; General = $general; Depth = $depth }
     New-Node Meta $cell $locals
 }
 
@@ -9,6 +11,7 @@ function Assert-Scope($term, $hole, $allowed) {
     if ($term.Kind -eq 'Var' -and !$allowed[$term]) { throw "Variable $term escapes its scope" }
     if ($term.Kind -eq 'Meta') {
         if ($term.Data -eq $hole.Data) { throw 'Occurs check failed' }
+        $term.Data.Depth = [Math]::Min($term.Data.Depth, $hole.Data.Depth)
         # Restrict a linked hole to the common context. In particular,
         # sibling binders at the same depth are different variables.
         $keep = @()
@@ -16,7 +19,7 @@ function Assert-Scope($term, $hole, $allowed) {
             if ($allowed[$term.Kids[$i]]) { $keep += $term.Data.Locals[$i] }
         }
         if ($keep.Length -lt $term.Kids.Length) {
-            $term.Data.Solution = New-Hole $keep $term.Data.General
+            $term.Data.Solution = New-Hole $keep $term.Data.General $term.Data.Depth
         }
         return
     }
@@ -51,6 +54,25 @@ function Resolve-Equation($left, $right) {
     $solution = $right.Copy(@{}, $false)
     Assert-Scope $solution $left $inverse
     $left.Data.Solution = $solution.Copy($inverse, $false)
+}
+
+# Solve a family applied to distinct bound variables by abstraction.
+# Other higher-order constraints still require an explicit argument.
+function Resolve-Pattern($lhs, $rhs) {
+    if ($lhs.Kind -ne 'App') { return $false }
+    $app = Get-Spine $lhs
+    if ($app.Head.Kind -ne 'Meta' -or $app.Head.Data -eq (Get-Spine $rhs).Head.Data) { return $false }
+    $seen = @{}
+    $params = @()
+    foreach ($arg in $app.Arguments) {
+        if ($arg.Kind -ne 'Var' -or !$scope[$arg] -or $seen[$arg] -or $arg -in $app.Head.Kids) {
+            return $false
+        }
+        $seen[$arg] = $true
+        $params += @{ Variable = $arg; Domain = $scope[$arg] }
+    }
+    Resolve-Equation $app.Head (New-Abstraction Lam $params (ConvertTo-Term $rhs))
+    $true
 }
 
 # rfl uses the goal's own checked constructor. Its result must repeat
@@ -175,16 +197,18 @@ function Expand-Term($term, $scope, $goal = $null) {
     $parts = $term.Kids
     $core = $term
     $actual = switch ($term.Kind) {
-        Auto {
-            $ref = New-Node Const $term.Data
-            $fn = $world[$term.Data].Type
-            $holes = foreach ($i in 1..$term.Data.Implicit) {
+        { $_ -eq 'Auto' -or ($_ -eq 'Var' -and $schemes[$term]) } {
+            $scheme = $schemes[$term]
+            $ref = if ($scheme) { $term } else { New-Node Const $term.Data }
+            $fn = if ($scheme) { $scheme.Type } else { $world[$term.Data].Type }
+            $count = if ($scheme) { $scheme.Levels.Length } else { $term.Data.Implicit }
+            $holes = foreach ($i in 1..$count) {
                 $hole = New-Hole @($scope.Keys) $true
                 $fn = $fn.Open($hole)
                 $hole
             }
-            $uses.Add(@{ Ref = $ref; Scope = $scope; Holes = @($holes) })
             $core = New-Application $ref $holes
+            $uses.Add(@{ Ref = $ref; Scope = $scope; Holes = @($holes); Scheme = $scheme; Call = $core })
             $fn
         }
         Hole {
@@ -232,7 +256,8 @@ function Expand-Term($term, $scope, $goal = $null) {
             $fn.Open($arg.Term)
         }
         Let {
-            $value = Expand-Term $parts[0] $scope
+            $value = Expand-Binding $parts[0] $scope
+            if ($value.Levels.Length) { $schemes[$term.Data] = $value }
             $locals = Add-Local $scope $term.Data $value.Type
             $definitions = Add-Local $definitions $term.Data (Get-Value $value.Term)
             $body = Expand-Term $parts[1] $locals $goal
@@ -255,35 +280,67 @@ function Get-TypeHoles($term) {
     foreach ($part in $term.Kids) { Get-TypeHoles $part }
 }
 
+# Abstract only holes that did not escape into an enclosing binding.
+# A scheme is an ordinary explicit lambda in Core, including for local lets.
+function Expand-Binding($term, $scope) {
+    $letDepth++
+    $value = Expand-Term $term $scope
+    $value.Levels = @()
+    foreach ($cell in @(Get-TypeHoles ($value.Type.Copy(@{}, $false)))) {
+        if ($cell.Solution -or $cell.Depth -lt $letDepth) { continue }
+        $n = $value.Levels.Length + 1
+        $var = New-Node Var "T$n"
+        $level = New-Level param "u$n"
+        $outer[$var] = New-Node Sort $level
+        $cell.Solution = $var
+        $value.Levels = @($level) + $value.Levels
+        $value.Term = New-Node Lam $var @($outer[$var], $value.Term)
+        $value.Type = New-Node Pi $var @($outer[$var], $value.Type)
+    }
+    $value
+}
+
 # Return a candidate only. The kernel derives its type from the sealed term.
 function Expand-Core($term, $expected = $null, $scope = @{},
                      [switch] $Generalize, [switch] $AsType) {
     $uses = [Collections.Generic.List[object]]::new()
-    $expanded = Expand-Term $term $scope $expected
-    if ($AsType) { $null = Get-SortLevel $expanded.Type }
-    $body = $expanded.Term
     $outer = @{}
-    $levels = @()
-    if ($Generalize -and !$expected) {
-        foreach ($cell in @(Get-TypeHoles ($expanded.Type.Copy(@{}, $false)))) {
-            if ($cell.Solution) { continue }
-            $var = New-Node Var "T$($outer.Count + 1)"
-            # Wrapping a lambda prepends it, reversing the discovery order.
-            $level = New-Level param "u$($outer.Count + 1)"
-            $levels = @($level) + $levels
-            $outer[$var] = New-Node Sort $level
-            $cell.Solution = $var
-            $body = New-Node Lam $var @($outer[$var], $body)
-        }
+    $schemes = @{}
+    if ($Generalize -and !$expected) { $expanded = Expand-Binding $term $scope }
+    else {
+        $expanded = Expand-Term $term $scope $expected
+        $expanded.Levels = @()
     }
+    if ($AsType) { $null = Get-SortLevel $expanded.Type }
     $map = @{}
     foreach ($use in $uses) {
         $locals = $outer.Clone()
         foreach ($var in $use.Scope.Keys) { $locals[$var] = $use.Scope[$var].Copy($map, $true) }
-        $n = $use.Ref.Data.Levels.Length - $use.Holes.Length
-        $argsAt = @($use.Ref.Data.Levels | Select-Object -First $n)
-        foreach ($hole in $use.Holes) { $argsAt += Get-Sort ($hole.Copy($map, $true)) $locals }
-        $map[$use.Ref] = Get-Instance $use.Ref.Data $argsAt
+        $levels = @(foreach ($hole in $use.Holes) { Get-Sort ($hole.Copy($map, $true)) $locals })
+        if ($use.Scheme) {
+            # Local Pis quantify types at fixed universes. Share one Type
+            # instance and specialize uses at other universe levels.
+            $scheme = $use.Scheme
+            if (($levels -ne 1).Count) {
+                $subst = @{}
+                for ($i = 0; $i -lt $levels.Length; $i++) { $subst[$scheme.Levels[$i]] = $levels[$i] }
+                $op = $use.Call
+                while ($op.Kids[0].Kind -eq 'App') { $op = $op.Kids[0] }
+                $op.Kids[0] = Set-Levels ($scheme.Term.Copy($map, $true)) $subst
+            }
+        } else {
+            $n = $use.Ref.Data.Levels.Length - $levels.Length
+            $prefix = @($use.Ref.Data.Levels | Select-Object -First $n)
+            $map[$use.Ref] = Get-Instance $use.Ref.Data ($prefix + $levels)
+        }
     }
-    @{ Term = $body.Copy($map, $true); Levels = $levels }
+    $body = $expanded.Term.Copy($map, $true)
+    if ($schemes.Count) {
+        $defaults = @{}
+        foreach ($scheme in $schemes.Values) {
+            foreach ($level in $scheme.Levels) { $defaults[$level] = 1L }
+        }
+        $body = Set-Levels $body $defaults
+    }
+    @{ Term = $body; Levels = $expanded.Levels }
 }

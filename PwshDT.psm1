@@ -63,10 +63,17 @@ function Assert-Name($name) {
     }
 }
 
-function Read-Binders($kind, $binders, $locals) {
+# Leading (implicit name type) parameters are inserted at use sites.
+function Read-Binders($kind, $binders, $locals, $header = $null) {
+    $position = 0
     foreach ($binder in $binders) {
         if ($binder -is [ParenExpressionAst]) {
             $pair = Read-Words $binder.Pipeline
+            if ($pair.Count -eq 3 -and $pair[0].Extent.Text -ceq 'implicit') {
+                if (!$header -or $position -ne $header.Omitted) { throw 'Expected leading implicit parameters' }
+                $header.Omitted++
+                $pair = $pair[1..2]
+            }
             if ($pair.Count -ne 2) { throw 'Expected (name type)' }
             $name = $pair[0].Extent.Text
             $type = Read-Expression $pair[1] $locals
@@ -74,6 +81,7 @@ function Read-Binders($kind, $binders, $locals) {
             $name = $binder.Extent.Text
             $type = New-Node Hole $null
         } else { throw 'Expected a typed binder (name type)' }
+        $position++
         Assert-Name $name
         $locals[$name] = New-Node Var $name
         @{ Variable = $locals[$name]; Domain = $type }
@@ -157,8 +165,11 @@ function Read-Name($name, $names, $explicit = $false) {
     $symbol = $names[$name]
     if (!$symbol) { throw "Unknown name $name" }
     if ($explicit -or $symbol.Kind -ne 'Const') { return $symbol }
-    if ($symbol.Data.Implicit) { return New-Node Auto $symbol.Data }
-    if ($symbol.Data.Levels.Length) { return New-Node Poly $symbol.Data }
+    if ($symbol.Data.Implicit) { $symbol = New-Node Auto $symbol.Data }
+    elseif ($symbol.Data.Levels.Length) { $symbol = New-Node Poly $symbol.Data }
+    for ($i = 0; $i -lt $names[$name].Data.Omitted; $i++) {
+        $symbol = New-Application $symbol (New-Node Hole $null)
+    }
     $symbol
 }
 
@@ -176,6 +187,10 @@ function Read-Call($command, $names) {
             $level = Read-Level $words[1]
             if ($_ -ceq 'Type') { $level = New-Level succ $level }
             return New-Node Sort $level
+        }
+        explicit {
+            if ($words.Count -ne 2) { throw 'Expected explicit name' }
+            return Read-Name $words[1].Extent.Text $names $true
         }
         at {
             $ref = Read-Name $words[1].Extent.Text $names $true
@@ -222,7 +237,8 @@ function Read-Pipeline($pipeline, $names) {
 # Constructor parameters are inferred from the fields and the expected type.
 function New-Literal($name, $fields, $names) {
     if ($fields.Length -eq 1) { return $fields[0] }
-    $ctor = Read-Name $name $names
+    $ctor = Read-Name $name $names $true
+    if ($ctor.Data.Levels.Length) { $ctor = New-Node Poly $ctor.Data }
     if ($ctor.Kind -notin 'Const','Poly' -or $world[$ctor.Data].Kind -ne 'Ctor') { throw "Expected constructor $name" }
     $params = @(for ($i = 0; $i -lt $world[$ctor.Data].Offset; $i++) { New-Node Hole $null })
     if (!$fields.Length) { return New-Application $ctor $params }
@@ -288,10 +304,13 @@ function Add-Families($names, $lines) {
         $name = $line[1].Extent.Text
         Assert-Name $name
         $binders = @($line | Select-Object -Skip 2 -First ($line.Count - 6))
-        $signature = Read-Abstraction Pi $binders $line[-3] $headers
+        $locals = $headers.Clone()
+        $header = @{ Omitted = 0 }
+        $params = @(Read-Binders Pi $binders $locals $header)
+        $signature = New-Abstraction Pi $params (Read-Expression $line[-3] $locals)
         $family = New-Family $name (Expand-Core $signature).Term $binders.Length
         $names.Add($name, $family)
-        @{ Family = $family; Body = $line[-1].ScriptBlock }
+        @{ Family = $family; Body = $line[-1].ScriptBlock; Omitted = $header.Omitted }
     })
     foreach ($item in $block) {
         $locals = $names.Clone()
@@ -311,7 +330,10 @@ function Add-Families($names, $lines) {
     foreach ($item in $block) { $item.Family.Data.Levels = $levels }
     Complete-Block $block
     foreach ($item in $block) {
-        foreach ($ctor in $world[$item.Family.Data].Constructors) { $names.Add($ctor.Ref.Data.Name, $ctor.Ref) }
+        foreach ($ctor in $world[$item.Family.Data].Constructors) {
+            $ctor.Ref.Data.Omitted = $item.Omitted
+            $names.Add($ctor.Ref.Data.Name, $ctor.Ref)
+        }
     }
 }
 
@@ -405,7 +427,8 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         # Read the telescope once. For an annotated lambda the Pi type
         # supplies every domain during bidirectional checking.
         $locals = $names.Clone()
-        $params = @(Read-Binders ($annotated ? 'Pi' : 'Lam') $binders $locals)
+        $header = @{ Omitted = 0 }
+        $params = @(Read-Binders ($annotated ? 'Pi' : 'Lam') $binders $locals $header)
         $goal = if ($annotated) {
             $signature = New-Abstraction Pi $params (Read-Expression $line[-3] $locals)
             foreach ($param in $params) { $param.Domain = New-Node Hole $null }
@@ -416,6 +439,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         $levels = @(Get-DeclaredLevels @($candidate.Term, $goal)) + $candidate.Levels
         $symbol = [Symbol]::new($name, $levels)
         $symbol.Implicit = $candidate.Levels.Length
+        $symbol.Omitted = $header.Omitted
         $kind = $command -ceq 'opaque' ? 'Opaque' : 'Def'
         $names.Add($name, (Add-Definition $symbol $candidate.Term $goal $kind $marked))
     }

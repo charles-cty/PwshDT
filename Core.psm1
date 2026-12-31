@@ -20,6 +20,7 @@ class Symbol {
     [object[]] $Levels
     [Symbol] $Origin
     [int] $Implicit
+    [int] $Omitted
 
     Symbol($name, $levels) {
         $this.Name = $name
@@ -35,6 +36,7 @@ class Hole {
     [object[]] $Locals
     [object] $Solution
     [bool] $General
+    [int] $Depth
 }
 
 class Recursor {

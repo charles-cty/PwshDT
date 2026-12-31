@@ -345,6 +345,7 @@ Assert-Rejected 'Conflicting universe' {
     check (same Prop Type)
 }
 & "$PSScriptRoot/Induction.ps1"
+& "$PSScriptRoot/ML.ps1"
 
 # These are ordinary proofs. No axiom for funext or excluded middle is installed.
 $result = Invoke-DT {

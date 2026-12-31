@@ -198,6 +198,7 @@ function Test-Conversion($left, $right, $solve = $false) {
         Resolve-Equation (ConvertTo-Term $left) (ConvertTo-Term $right)
         return $true
     }
+    if ($solve -and ((Resolve-Pattern $left $right) -or (Resolve-Pattern $right $left))) { return $true }
     if (Test-Shape $left $right $solve) { return $true }
     # A proof's type lives in Prop. Two propositions themselves live
     # one universe higher, so this rule cannot equate arbitrary propositions.
