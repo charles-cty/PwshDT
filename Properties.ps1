@@ -75,3 +75,19 @@ $left = New-Hole @($x)
 $right = New-Hole @($y)
 Resolve-Equation $left $right
 Assert-Failure 'escapes' { Assert-Equal $right $y -Solve }
+
+# Bypass elaboration to check the admission rules themselves.
+$world = @{}
+$bad = [Symbol]::new('bad', @())
+Assert-Failure 'Type mismatch' { Add-Definition $bad $type $type }
+Assert-Failure 'Unknown constant' { Add-Definition $bad (New-Node Const $bad) }
+if ($world.Count) { throw 'Rejected definition entered the environment' }
+
+$family = New-Family N $type 0
+$ctors = @(
+    @{ Name = 'Z'; Type = $family }
+    @{ Name = 'Bad'; Type = $type }
+)
+Assert-Failure 'strictly positive' { Complete-Family $family $ctors }
+if ($world.Count -ne 1) { throw 'A failed block exposed a constructor' }
+Assert-Failure 'Cannot eliminate' { Get-Elimination $family }

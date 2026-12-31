@@ -34,9 +34,8 @@ function Assert-Name($name) {
     }
 }
 
-function Read-Abstraction($kind, $binders, $body, $names) {
-    $locals = $names.Clone()
-    $nodes = @(foreach ($binder in $binders) {
+function Read-Binders($kind, $binders, $locals) {
+    foreach ($binder in $binders) {
         if ($binder -is [ParenExpressionAst]) {
             $pair = Read-Words $binder.Pipeline
             if ($pair.Count -ne 2) { throw 'Expected (name type)' }
@@ -49,7 +48,12 @@ function Read-Abstraction($kind, $binders, $body, $names) {
         Assert-Name $name
         $locals[$name] = New-Node Var $name
         @{ Variable = $locals[$name]; Domain = $type }
-    })
+    }
+}
+
+function Read-Abstraction($kind, $binders, $body, $names) {
+    $locals = $names.Clone()
+    $nodes = @(Read-Binders $kind $binders $locals)
     New-Abstraction $kind $nodes (Read-Expression $body $locals)
 }
 
@@ -105,8 +109,7 @@ function Read-Name($name, $names, $explicit = $false) {
     }
     $symbol = $names[$name]
     if (!$symbol) { throw "Unknown name $name" }
-    if (!$explicit -and $symbol.Kind -eq 'Const' -and $world[$symbol.Data].Kind -eq 'Def' -and
-        $world[$symbol.Data].Implicit) { return New-Node Auto $symbol.Data }
+    if (!$explicit -and $templates[$symbol.Data]) { return New-Node Auto $symbol.Data }
     $symbol
 }
 
@@ -236,26 +239,20 @@ function Read-Expression($node, $names, [switch] $Explicit) {
 
 function Add-Family($names, $name, $binders, $annotation, $block) {
     $signature = Read-Abstraction Pi $binders $annotation $names
-    $family = New-Family $name (Get-Checked $signature).Term $binders.Length
+    $family = New-Family $name (Expand-Core $signature).Term $binders.Length
     $names.Add($name, $family)
     $locals = $names.Clone()
-    $scope = @{}
-    foreach ($param in $world[$family.Data].Parameters) {
-        $scope[$param.Variable] = $param.Domain
-        $locals[$param.Variable.Data] = $param.Variable
-    }
-    $ctors = @()
-    foreach ($line in @(Read-Commands $block)) {
+    $info = $world[$family.Data]
+    foreach ($param in $info.Parameters) { $locals[$param.Variable.Data] = $param.Variable }
+    $constructors = @(foreach ($line in @(Read-Commands $block)) {
         Assert-Name $line[0].Extent.Text
         if ($line.Count -lt 3 -or $line[-2].Extent.Text -cne ':') { throw 'Expected constructor result type' }
         $fields = @($line | Select-Object -Skip 1 -First ($line.Count - 3))
         $type = Read-Abstraction Pi $fields $line[-1] $locals
-        $type = (Get-Checked $type -scope $scope).Term
-        $ctor = New-Constructor $family $line[0].Extent.Text $type $ctors.Length
-        $names.Add($line[0].Extent.Text, $ctor.Ref)
-        $ctors += $ctor
-    }
-    $world[$family.Data].Constructors = $ctors
+        @{ Name = $line[0].Extent.Text; Type = (Expand-Core $type -scope $info.Scope).Term }
+    })
+    Complete-Family $family $constructors
+    foreach ($ctor in $info.Constructors) { $names.Add($ctor.Ref.Data.Name, $ctor.Ref) }
 }
 
 function Invoke-DT([scriptblock] $Program) {
@@ -279,10 +276,12 @@ function Invoke-DT([scriptblock] $Program) {
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
         $command, $name = $line[0].Extent.Text, $line[1]
         if ($command -cin 'check','run' -and $line.Count -eq 2) {
-            $checked = Get-Checked (Read-Expression $name $names -Explicit) -Run:($command -ceq 'run')
-            if ($command -ceq 'check') { $entries.Add((Get-Head $checked.Type).ToString()) }
+            $term = (Expand-Core (Read-Expression $name $names -Explicit)).Term
+            $erase = if ($command -ceq 'run') { @{} }
+            $type = Get-TermType $term @{} $erase
+            if ($command -ceq 'check') { $entries.Add((Get-Head $type).ToString()) }
             else {
-                $runtime = ConvertTo-Runtime $checked.Term $checked.Erase
+                $runtime = ConvertTo-Runtime $term $erase
                 if ($runtime -eq $erased) { throw 'Use check for a type or proof' }
                 $entries.Add($runtime)
             }
@@ -301,24 +300,23 @@ function Invoke-DT([scriptblock] $Program) {
             Add-Family $names $name $binders $line[-3] $line[-1].ScriptBlock
             continue
         }
+        # Read the telescope once. For an annotated lambda the Pi type
+        # supplies every domain during bidirectional checking.
+        $locals = $names.Clone()
+        $params = @(Read-Binders ($annotated ? 'Pi' : 'Lam') $binders $locals)
         $goal = if ($annotated) {
-            $signature = Read-Abstraction Pi $binders $line[-3] $names
-            $type = (Get-Checked $signature).Term
-            $null = Get-Sort $type @{}
-            $type
+            $signature = New-Abstraction Pi $params (Read-Expression $line[-3] $locals)
+            foreach ($param in $params) { $param.Domain = New-Node Hole $null }
+            (Expand-Core $signature -AsType).Term
         }
-        $body = Read-Abstraction Lam $binders $line[-1] $names
-        $checked = Get-Checked $body $goal -Generalize
+        $body = New-Abstraction Lam $params (Read-Expression $line[-1] $locals)
+        $candidate = Expand-Core $body $goal -Generalize
         $symbol = [Symbol]::new($name, @())
-        if ($checked.Implicit) { $templates[$symbol] = $body }
-        $world.Add($symbol, @{
-            Kind = 'Def'
-            Type = $goal ?? $checked.Type
-            Body = $checked.Term
-            Erase = $checked.Erase
-            Implicit = $checked.Implicit
-        })
-        $names.Add($name, (New-Node Const $symbol))
+        $ref = Add-Definition $symbol $candidate.Term $goal
+        if ($candidate.Implicit) {
+            $templates[$symbol] = @{ Body = $body; Implicit = $candidate.Implicit }
+        }
+        $names.Add($name, $ref)
     }
     if ($entries.Count) { Invoke-Core $entries $world $code }
 }

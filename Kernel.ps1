@@ -99,15 +99,36 @@ function Get-TermType($term, $scope, $erase = $null) {
     $actual
 }
 
+# Only the kernel extends the environment. A source definition and each
+# universe specialization pass through the same admission rule.
+function Add-Definition($symbol, $body, $signature = $null) {
+    if ($signature) { $null = Get-Sort $signature @{} }
+    $erase = @{}
+    $actual = Get-TermType $body @{} $erase
+    if ($signature) { Assert-Equal $actual $signature }
+    $world.Add($symbol, @{
+        Kind = 'Def'
+        Type = $signature ?? $actual
+        Body = $body
+        Erase = $erase
+    })
+    New-Node Const $symbol
+}
+
+# A pending family may occur in its fields but cannot be eliminated.
 function New-Family($name, $signature, $offset) {
     $null = Get-Sort $signature @{}
     $tel = Get-Telescope $signature
     if ($tel.Tail.Kind -ne 'Sort') { throw 'An inductive family must end in a sort' }
     $family = New-Node Const ([Symbol]::new($name, @()))
+    $params = @($tel.Binders | Select-Object -First $offset)
+    $scope = @{}
+    foreach ($p in $params) { $scope[$p.Variable] = $p.Domain }
     $world.Add($family.Data, @{
         Kind = 'Family'
         Type = $signature
-        Parameters = @($tel.Binders | Select-Object -First $offset)
+        Parameters = $params
+        Scope = $scope
         Arity = $tel.Binders.Length
         Sort = $tel.Tail.Data
         Constructors = $null
@@ -128,46 +149,44 @@ function Assert-FamilyUse($family, $params, $type) {
     }
 }
 
-function New-Constructor($family, $name, $signature, $tag) {
-    # Use the checked family parameters for every constructor.
-    $type = New-Abstraction Pi $world[$family.Data].Parameters $signature
-    $null = Get-Sort $type @{}
-    $tel = Get-Telescope $type
-    $scope = @{}
-    $params = @()
-    $recursive = @()
-    $offset = $world[$family.Data].Parameters.Length
-    foreach ($binder in $tel.Binders) {
-        $field = $binder.Domain
-        $level = Get-Sort $field $scope
-        if ($params.Length -lt $offset) {
-            $params += $binder.Variable
-        } else {
-            if ($world[$family.Data].Sort -and $level -gt $world[$family.Data].Sort) {
+# Check each field once in the context of the family parameters and
+# preceding fields. Do not expose any constructor until the whole block passes.
+function Complete-Family($family, $constructors) {
+    $info = $world[$family.Data]
+    if ($null -ne $info.Constructors) { throw "Already defined $family" }
+    $params = @(foreach ($binder in $info.Parameters) { $binder.Variable })
+    $ctors = @()
+    foreach ($entry in $constructors) {
+        $tel = Get-Telescope $entry.Type
+        $locals = $info.Scope
+        $recursive = @()
+        foreach ($binder in $tel.Binders) {
+            $field = $binder.Domain
+            $level = Get-Sort $field $locals
+            if ($info.Sort -and $level -gt $info.Sort) {
                 throw "Constructor field $field exceeds the universe of $family"
             }
-            # Accept only direct recursive fields. This also rejects hidden
-            # negative occurrences in arguments to earlier definitions.
+            # Only a direct recursive field can supply an induction hypothesis.
             if ($field.Contains($family)) {
                 Assert-FamilyUse $family $params $field
-                $recursive += $scope.Count - $offset
+                $recursive += $locals.Count - $params.Length
             }
+            $locals = Add-Local $locals $binder.Variable $field
         }
-        $scope = Add-Local $scope $binder.Variable $field
+        $null = Get-Sort $tel.Tail $locals
+        Assert-FamilyUse $family $params $tel.Tail
+        $ctors += @{
+            Kind = 'Ctor'
+            Ref = New-Node Const ([Symbol]::new($entry.Name, @()))
+            Type = New-Abstraction Pi $info.Parameters $entry.Type
+            Tag = $ctors.Length
+            Offset = $params.Length
+            Recursive = $recursive
+            Arity = $locals.Count
+        }
     }
-    Assert-FamilyUse $family $params $tel.Tail
-    $sym = [Symbol]::new($name, @())
-    $decl = @{
-        Kind = 'Ctor'
-        Ref = New-Node Const $sym
-        Type = $type
-        Tag = $tag
-        Offset = $offset
-        Recursive = $recursive
-        Arity = $scope.Count
-    }
-    $world.Add($sym, $decl)
-    $decl
+    foreach ($ctor in $ctors) { $world.Add($ctor.Ref.Data, $ctor) }
+    $info.Constructors = $ctors
 }
 
 function Get-Specialization($type, $arguments) {

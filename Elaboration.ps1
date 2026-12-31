@@ -115,10 +115,9 @@ function Expand-Term($term, $scope, $goal = $null) {
     $core = $term
     $actual = switch ($term.Kind) {
         Auto {
-            $decl = $world[$term.Data]
             $ref = New-Node Const $term.Data
-            $fn = $decl.Type
-            $holes = foreach ($i in 1..$decl.Implicit) {
+            $fn = $world[$term.Data].Type
+            $holes = foreach ($i in 1..$templates[$term.Data].Implicit) {
                 $hole = New-Hole @($scope.Keys) $true
                 $fn = $fn.Open($hole)
                 $hole
@@ -209,15 +208,17 @@ function Get-Instance($use, $outer, $map) {
     }
     # Re-elaborate the source so that nested calls also select the right
     # instance. Only the checked specialization enters the environment.
-    $instance = Get-Checked $templates[$use.Ref.Data] -Generalize -Levels $levels
+    $instance = Expand-Core $templates[$use.Ref.Data].Body -Generalize -Levels $levels
     $sym = [Symbol]::new($use.Ref.Data.Name, $levels)
-    $world.Add($sym, @{ Kind = 'Def'; Type = $instance.Type; Body = $instance.Term; Erase = $instance.Erase })
-    New-Node Const $sym
+    Add-Definition $sym $instance.Term
 }
 
-function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{}, $Levels = @(), [switch] $Run) {
+# Return a candidate only. The kernel derives its type from the sealed term.
+function Expand-Core($term, $expected = $null, $scope = @{}, $Levels = @(),
+                     [switch] $Generalize, [switch] $AsType) {
     $uses = [Collections.Generic.List[object]]::new()
     $expanded = Expand-Term $term $scope $expected
+    if ($AsType) { $null = Get-SortLevel $expanded.Type }
     $body = $expanded.Term
     $outer = @{}
     if ($Generalize -and !$expected) {
@@ -233,9 +234,5 @@ function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{
     }
     $map = @{}
     foreach ($use in $uses) { $map[$use.Ref] = Get-Instance $use $outer $map }
-    $core = $body.Copy($map, $true)
-    $erase = if ($Run -or $Generalize) { @{} }
-    $type = Get-TermType $core $scope $erase
-    if ($expected) { Assert-Equal $type $expected }
-    @{ Term = $core; Type = $type; Implicit = $outer.Count; Erase = $erase }
+    @{ Term = $body.Copy($map, $true); Implicit = $outer.Count }
 }
