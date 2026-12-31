@@ -1,15 +1,24 @@
+function Get-ContentHash([byte[]] $bytes) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+}
+
+# A compiler change invalidates checked module caches.
+$compilerHash = Get-ContentHash ([Text.Encoding]::UTF8.GetBytes((
+    [IO.Directory]::GetFiles($PSScriptRoot, '*.ps*1') | Sort-Object | ForEach-Object { [IO.File]::ReadAllText($_) }
+) -join "`n"))
+
 function New-Units($paths, $execute = $false, $libraries = @()) {
     @{
-        Paths = @($paths | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
+        Paths = @($paths | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath }) + (Get-Location).ProviderPath
         Execute = $execute
         # Host tactics can inspect and mutate Core objects.
         Cache = !$libraries.Count
         Loaded = [hashtable]::new([StringComparer]::Ordinal)
+        Dependencies = [ordered]@{}
     }
 }
 
-# Only inspect the managed resource directory. The caller decides whether
-# to link executable code after the declarations have passed admission.
+# Read the proof resource without loading executable code.
 function Open-Resource([byte[]] $image) {
     $pe = [PEReader]::new([IO.MemoryStream]::new($image))
     try {
@@ -28,11 +37,18 @@ function Open-Resource([byte[]] $image) {
 
 function Find-Unit($name) {
     foreach ($path in $units.Paths) {
-        $file = if ([IO.Directory]::Exists($path)) { [IO.Path]::Combine($path, "$name.dll") }
-                elseif ([IO.Path]::GetFileNameWithoutExtension($path) -ceq $name) { $path }
+        $file = if ([IO.Directory]::Exists($path)) { [IO.Path]::Combine($path, "$name.dt") }
+                elseif ([IO.Path]::GetExtension($path) -ceq '.dt' -and [IO.Path]::GetFileNameWithoutExtension($path) -ceq $name) { $path }
         if ($file -and [IO.File]::Exists($file)) { return $file }
     }
     throw "Unknown module $name"
+}
+
+function Read-Source($file) {
+    $errors = $tokens = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw "Invalid source ${file}: $($errors[0].Message)" }
+    $ast.GetScriptBlock()
 }
 
 # Check a built-in library in isolation. Only its closed declarations
@@ -56,29 +72,23 @@ function Get-Builtin($name) {
     $checked
 }
 
-function Import-Unit($name, $destination, $expected = $null, $file = $null) {
-    if (!$file) { Assert-Name $name }
+function Import-Unit($name, $destination) {
+    Assert-Name $name
     $unit = $units.Loaded[$name]
-    if ($unit) {
-        if ($unit.Busy) { throw "Cyclic import $name" }
-        if ($null -ne $expected -and $unit.Hash -cne $expected) { throw "Changed dependency $name" }
-    } else {
-        $unit = @{ Busy = $true; Hash = ''; Refs = [hashtable]::new([StringComparer]::Ordinal) }
+    if (!$unit) {
+        $unit = @{ Busy = $true; Hash = $compilerHash; Refs = [hashtable]::new([StringComparer]::Ordinal) }
         $units.Loaded.Add($name, $unit)
-        if ($name -cin 'Logic','Prelude','WellFounded' -and !$file) {
-            if ($expected) { throw "Expected a built-in library $name" }
+        if ($name -cin 'Logic','Prelude','WellFounded') {
             $checked = Get-Builtin $name
             $unit.Refs = $checked.Refs
-            foreach ($entry in $checked.World.GetEnumerator()) { $world.Add($entry.Key, $entry.Value) }
-        } else {
-            $file ??= Find-Unit $name
-            $image = [IO.File]::ReadAllBytes($file)
-            $unit.Hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($image))
-            if ($null -ne $expected -and $unit.Hash -cne $expected) { throw "Changed dependency $name" }
-            $reader = Open-Resource $image
-            try { Read-Unit $unit.Refs } finally { $reader.Dispose() }
-        }
+            $unit.World = $checked.World
+        } else { Read-SourceUnit (Find-Unit $name) $unit }
         $unit.Busy = $false
+    }
+    if ($unit.Busy) { throw "Cyclic import $name" }
+    $units.Dependencies[$name] = $unit.Hash
+    foreach ($entry in $unit.World.GetEnumerator()) {
+        if (!$world.Contains($entry.Key)) { $world.Add($entry.Key, $entry.Value) }
     }
     foreach ($key in $unit.Refs.psbase.Keys) {
         $ref = $unit.Refs[$key]
@@ -88,16 +98,71 @@ function Import-Unit($name, $destination, $expected = $null, $file = $null) {
     }
 }
 
-function Read-Unit($refs) {
-    if ($reader.ReadString() -cne 'PwshDT/2') { throw 'Unsupported module format' }
-    $id = Read-Identifier
-    if ($name -and $id -cne $name) { throw "Expected module $name, got $id" }
-    $count = $reader.ReadUInt16()
-    for ($i = 0; $i -lt $count; $i++) {
-        Import-Unit (Read-Identifier) $refs ($reader.ReadString())
+function Read-SourceUnit($file, $unit) {
+    $world = [ordered]@{}
+    $refs = $unit.Refs
+    $exports = [hashtable]::new([StringComparer]::Ordinal)
+    $units = $units.Clone()
+    $units.Paths = @([IO.Path]::GetDirectoryName($file)) + $units.Paths
+    $units.Dependencies = [ordered]@{}
+    $sourceHash = Get-ContentHash ([IO.File]::ReadAllBytes($file))
+    $cache = [IO.Path]::ChangeExtension($file, '.dtc')
+    $fresh = $false
+    if ($units.Cache -and [IO.File]::Exists($cache)) {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($cache))
+        try {
+            if ($reader.ReadString() -ceq 'PwshDT/Core/1' -and $reader.ReadString() -ceq $compilerHash -and
+                $reader.ReadString() -ceq $sourceHash) {
+                $fresh = $true
+                $count = $reader.ReadUInt16()
+                for ($i = 0; $i -lt $count; $i++) {
+                    $dependency = Read-Identifier
+                    $hash = $reader.ReadString()
+                    Import-Unit $dependency $refs
+                    if ($units.Loaded[$dependency].Hash -cne $hash) { $fresh = $false }
+                }
+                if ($fresh) { Read-ModuleBody $refs }
+            }
+        } finally { $reader.Dispose() }
     }
+    if (!$fresh) {
+        $null = Read-Program (Read-Source $file) $world $refs Module
+        if ($units.Cache) {
+            $writer = [IO.BinaryWriter]::new([IO.MemoryStream]::new())
+            try {
+                $writer.Write('PwshDT/Core/1')
+                $writer.Write($compilerHash)
+                $writer.Write($sourceHash)
+                $writer.Write([uint16]$units.Dependencies.Count)
+                $inherited = @{}
+                foreach ($key in $units.Dependencies.Keys) {
+                    $writer.Write([string]$key)
+                    $writer.Write([string]$units.Loaded[$key].Hash)
+                    foreach ($symbol in $units.Loaded[$key].World.Keys) { $inherited[$symbol] = $true }
+                }
+                Write-ModuleBody @($world.Keys.Where({ $_ -eq $_.Origin -and !$inherited[$_] })) $exports
+                [IO.File]::WriteAllBytes($cache, $writer.BaseStream.ToArray())
+            } finally { $writer.Dispose() }
+        }
+    }
+    $unit.World = $world
+    $fingerprint = (
+        $units.Dependencies.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }
+    ) -join "`n"
+    $unit.Hash = Get-ContentHash ([Text.Encoding]::UTF8.GetBytes($compilerHash + $sourceHash + $fingerprint))
+}
+
+function Write-ModuleBody($symbols, $exports) {
+    Write-Declarations $symbols
+    $writer.Write([uint16]$exports.psbase.Count)
+    foreach ($key in $exports.psbase.Keys) {
+        $writer.Write([string]$key)
+        $writer.Write([string]$exports[$key])
+    }
+}
+
+function Read-ModuleBody($refs) {
     $scope = $definitions = @{}
-    $inherited = $refs.Clone()
     Read-Declarations
     $count = $reader.ReadUInt16()
     for ($i = 0; $i -lt $count; $i++) {
@@ -110,62 +175,54 @@ function Read-Unit($refs) {
         Add-Tactic $key (Read-Quotation $ast $refs)
     }
     if ($reader.BaseStream.Position -ne $reader.BaseStream.Length) { throw 'Trailing module data' }
-    if ($units.Execute) {
-        # Unload requests collection once the last field or delegate dies.
-        $context = [Runtime.Loader.AssemblyLoadContext]::new($id, $true)
-        try { $type = $context.LoadFromStream([IO.MemoryStream]::new($image)).GetType('Program', $true) }
-        finally { $context.Unload() }
-        Initialize-Program $type $world
-        foreach ($key in $refs.psbase.Keys) {
-            if ($inherited[$key]) { continue }
-            $field = $type.GetField("out.$key")
-            if ($field) { $world[$refs[$key].Data].Runtime = $field }
-        }
+}
+
+# Proof resources are read as data. They contain all user declarations.
+function Read-Unit($refs) {
+    if ($reader.ReadString() -cne 'PwshDT/3') { throw 'Unsupported proof format' }
+    $null = Read-Identifier
+    $count = $reader.ReadUInt16()
+    for ($i = 0; $i -lt $count; $i++) {
+        $builtin = Read-Identifier
+        if ($builtin -cnotin 'Logic','Prelude','WellFounded') { throw 'Expected a built-in library' }
+        Import-Unit $builtin $refs
     }
+    Read-ModuleBody $refs
 }
 
 function Export-DTModule {
     param(
         [Parameter(Mandatory)] [string] $Name,
         [Parameter(Mandatory)] [string] $Path,
-        [Parameter(Mandatory)] [scriptblock] $Program,
+        [Parameter(Mandatory)] [object] $Program,
         [string[]] $ModulePath = @(),
         [Alias('Tactics')] [hashtable[]] $Libraries = @()
     )
     Assert-Name $Name
-    if ($Name -cin 'Logic','Prelude','WellFounded') { throw "Reserved module $Name" }
     $world = [ordered]@{}
     $units = New-Units $ModulePath $true $Libraries
+    if ($Program -isnot [scriptblock]) {
+        $file = (Resolve-Path -LiteralPath $Program).ProviderPath
+        $units.Paths = @([IO.Path]::GetDirectoryName($file)) + $units.Paths
+        $Program = Read-Source $file
+    }
     $computed = @{}
     $tactics = New-Registry $Libraries
-    $exports = [hashtable]::new([StringComparer]::Ordinal)
-    foreach ($key in $tactics.psbase.Keys) {
-        $value = $tactics[$key]
-        if ($value -is [scriptblock]) { continue }
-        if ($value -isnot [Tactic] -or !$value.Source) { throw "Cannot persist captured tactic $key" }
-        $exports.Add($key, $value.Source)
-    }
-    $null = Read-Program $Program $world -mode Module
+    $entries = Read-Program $Program $world
     $writer = [IO.BinaryWriter]::new([IO.MemoryStream]::new())
-    $writer.Write('PwshDT/2')
-    $writer.Write($Name)
-    $writer.Write([uint16]$units.Loaded.psbase.Count)
-    $imports = @{}
-    foreach ($key in $units.Loaded.psbase.Keys) {
-        if ($key -ceq $Name) { throw "Cyclic import $Name" }
-        $unit = $units.Loaded[$key]
-        $writer.Write([string]$key)
-        $writer.Write([string]$unit.Hash)
-        foreach ($ref in $unit.Refs.psbase.Values) { $imports[$ref.Data] = $true }
-    }
-    $symbols = @($world.Keys.Where({ $_ -eq $_.Origin -and !$imports[$_] -and !$world[$_]['Private'] }))
-    Write-Declarations $symbols
-    $writer.Write([uint16]$exports.psbase.Count)
-    foreach ($key in $exports.psbase.Keys) {
-        $writer.Write([string]$key)
-        $writer.Write($exports[$key])
-    }
-    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-    Save-CoreModule $world $symbols $Name ($writer.BaseStream.ToArray()) $full
-    $full
+    try {
+        $writer.Write('PwshDT/3')
+        $writer.Write($Name)
+        $builtinNames = @($units.Loaded.psbase.Keys.Where({ $_ -cin 'Logic','Prelude','WellFounded' }))
+        $writer.Write([uint16]$builtinNames.Count)
+        $inherited = @{}
+        foreach ($key in $builtinNames) {
+            $writer.Write([string]$key)
+            foreach ($symbol in $units.Loaded[$key].World.Keys) { $inherited[$symbol] = $true }
+        }
+        Write-ModuleBody @($world.Keys.Where({ $_ -eq $_.Origin -and !$inherited[$_] -and !$world[$_]['Private'] })) @{}
+        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        Save-CoreModule $world $entries $Name ($writer.BaseStream.ToArray()) $full
+        $full
+    } finally { $writer.Dispose() }
 }

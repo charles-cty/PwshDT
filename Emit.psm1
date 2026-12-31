@@ -65,37 +65,24 @@ class Emitter {
 
     [hashtable] $World
     [ILGenerator] $Init
+    [MethodBuilder] $Initialize
 
     [type] $Value
     [ConstructorInfo] $Pack
-    [FieldBuilder] $Factory
-    [bool] $Legacy
 
     Emitter($world, $assembly) {
         $this.World = $world
         $module = $assembly.DefineDynamicModule('Code')
-        $imports = $world.Values.Where({ $_['Runtime'] })
-        $linked = $assembly -is [PersistedAssemblyBuilder] -or $imports.Count
-        $this.Legacy = $imports.Where({ !$_.Runtime.DeclaringType.GetField('Pack') }, 'First').Count
-        $base = $linked ? [Tuple[int,string,object[]]] : [object]
-        $node = Get-ValueType $base
+        $node = Get-ValueType ($assembly -is [PersistedAssemblyBuilder] ? $module : $null)
         $this.Pack = $node.GetConstructors()[0]
-        $this.Value = $linked ? $base : $node
+        $this.Value = $node
         $this.Program = $module.DefineType('Program', 'Public')
-        if ($assembly -is [PersistedAssemblyBuilder]) {
-            $this.Factory = $this.Program.DefineField('Pack', [Func[int,string,object[],object]], 'Public,Static')
-        }
-        $initMethod = $this.Program.DefineMethod('Initialize', 'Public,Static', [void], [type[]]@())
-        $this.Init = $initMethod.GetILGenerator()
+        $this.Initialize = $this.Program.DefineMethod('Initialize', 'Public,Static', [void], [type[]]@())
+        $this.Init = $this.Initialize.GetILGenerator()
     }
 
     [void] Load([ILGenerator] $il, [string] $name) {
-        if ($this.Value -eq $this.Pack.DeclaringType) {
-            $il.Emit([OpCodes]::Ldfld, $this.Value.GetField($name))
-        } else {
-            $item = @{ Tag = 'Item1'; Name = 'Item2'; Fields = 'Item3' }[$name]
-            $il.Emit([OpCodes]::Callvirt, $this.Value.GetProperty($item).GetMethod)
-        }
+        $il.Emit([OpCodes]::Ldfld, $this.Value.GetField($name))
     }
 
     # Static workers take their live arguments together. A nested method
@@ -147,22 +134,7 @@ class Emitter {
     # to be a proof at one instantiation can still occupy a generic slot.
     [void] Define([Symbol] $sym) {
         if ($this.Globals[$sym] -or $this.Workers[$sym]) { return }
-        # Positive universe instances preserve the imported layout.
-        # A Prop instance can erase additional fields, so lower it locally.
-        if ($sym -ne $sym.Origin -and $this.World[$sym.Origin]['Runtime'] -and
-            !$sym.Levels.Where({ $_ -is [Level] -or !$_ }, 'First').Count) {
-            $this.Define($sym.Origin)
-            $this.Globals[$sym] = $this.Globals[$sym.Origin]
-            $this.Workers[$sym] = $this.Workers[$sym.Origin]
-            return
-        }
         $decl = $this.World[$sym]
-        $fast = $null
-        if ($decl['Runtime']) {
-            $this.Globals[$sym] = $this.Program.DefineField("in.$sym", [object], 'Public,Static')
-            $fast = $decl.Runtime.DeclaringType.GetField("fast.$sym")
-            if (!$fast) { return }
-        }
         $erase = @{}
         if ($decl.Kind -eq 'Ctor') {
             $binders = $decl.Binders
@@ -191,12 +163,6 @@ class Emitter {
         $params = @($binders.ForEach('Variable'))
         $keep = @(foreach ($var in $live) { [array]::IndexOf($params, $var) })
         $worker = @{ Arity = $binders.Length; Keep = $keep; Params = $params; Binders = $binders }
-        if ($decl['Runtime']) {
-            $worker.Import = $this.Program.DefineField("fast.in.$sym", $fast.FieldType, 'Public,Static')
-            $worker.Method = $fast.FieldType.GetMethod('Invoke')
-            $this.Workers[$sym] = $worker
-            return
-        }
         $method = $this.Compile($body, $erase, $null, $live)
         if (!$binders.Length) {
             $this.Init.Emit([OpCodes]::Call, $method)
@@ -341,14 +307,13 @@ class Emitter {
             $start = $worker.Arity
             if ($worker['Value']) { $il.Emit([OpCodes]::Ldsfld, $worker.Value) }
             else {
-                if ($worker['Import']) { $il.Emit([OpCodes]::Ldsfld, $worker.Import) }
                 if ($worker['Env']) {
                     $this.Emit($frame, $worker.Env)
                     $il.Emit([OpCodes]::Castclass, [object[]])
                 }
                 foreach ($i in $worker.Keep) { $this.Emit($frame, $operands[$i]) }
                 if ($tail -and $n -eq $start) { $il.Emit([OpCodes]::Tailcall) }
-                $il.Emit(($worker['Import'] ? [OpCodes]::Callvirt : [OpCodes]::Call), $worker.Method)
+                $il.Emit([OpCodes]::Call, $worker.Method)
             }
         } elseif ($head.Kind -eq 'Direct') {
             # A fold returning a function can also pass ih as a value.
@@ -410,7 +375,6 @@ class Emitter {
             Null { $il.Emit([OpCodes]::Ldnull) }
             Const { $il.Emit([OpCodes]::Ldsfld, $this.Global($term.Data)) }
             { $_ -in 'Shift','Pack' } {
-                if ($this.Factory) { $il.Emit([OpCodes]::Ldsfld, $this.Factory) }
                 if ($term.Kind -eq 'Shift') {
                     $this.Emit($frame, $parts[0])
                     $il.Emit([OpCodes]::Castclass, $this.Value)
@@ -429,8 +393,7 @@ class Emitter {
                     $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Ref.Data.Name)
                     $this.Vector($frame, $parts)
                 }
-                if ($this.Factory) { $il.Emit([OpCodes]::Callvirt, $this.Factory.FieldType.GetMethod('Invoke')) }
-                else { $il.Emit([OpCodes]::Newobj, $this.Pack) }
+                $il.Emit([OpCodes]::Newobj, $this.Pack)
             }
             Binary {
                 $this.Emit($frame, $parts[0])
@@ -533,78 +496,41 @@ class Emitter {
     }
 }
 
-# Link values by declaration name. Delegates can therefore cross load
-# contexts without binding a permanent assembly name in the host.
-function Initialize-Program($type, $world) {
-    # DLLs construct the same shared nodes as the caller. Otherwise host
-    # reflection on a result can pin the whole collectible module.
-    $factory = $type.GetField('Pack')
-    if ($factory) {
-        $node = Get-ValueType ([Tuple[int,string,object[]]])
-        $factory.SetValue($null, $node.GetMethod('Pack').CreateDelegate($factory.FieldType))
-    }
-    foreach ($symbol in $world.Keys) {
-        $field = $world[$symbol]['Runtime']
-        if ($field) {
-            $slot = $type.GetField("in.$symbol")
-            if ($slot) { $slot.SetValue($null, $field.GetValue($null)) }
-            $fast = $type.GetField("fast.in.$symbol")
-            if ($fast) { $fast.SetValue($null, $field.DeclaringType.GetField("fast.$symbol").GetValue($null)) }
-        }
-    }
-    $null = $type.GetMethod('Initialize').Invoke($null, $null)
-}
-
-function Save-CoreModule($world, $symbols, $name, $bytes, $path) {
+# Both disk output and prompt execution use the same term compiler.
+function Save-CoreModule($world, $entries, $name, $bytes, $path) {
     $builder = [PersistedAssemblyBuilder]::new([AssemblyName]::new($name), [object].Assembly, $null)
     $emitter = [Emitter]::new($world, $builder)
-    foreach ($symbol in $symbols) {
-        $decl = $world[$symbol]
-        if ($decl.Kind -notin 'Def','Opaque','Ctor' -or $decl['Noncomputable']) { continue }
-        if ($decl.Kind -ne 'Ctor' -and $decl.Erase[$decl.Body] -is [bool]) { continue }
-        $slot = $emitter.Program.DefineField("out.$symbol", [object], 'Public,Static')
-        $emitter.Init.Emit([OpCodes]::Ldsfld, $emitter.Global($symbol))
-        $emitter.Init.Emit([OpCodes]::Stsfld, $slot)
-        # Export an additional uncurried entry when it fits a CLR Func.
-        $worker = $emitter.Workers[$symbol]
-        if (!$worker -or $worker['Value'] -or $worker.Keep.Length -gt 16) { continue }
-        $arity = $worker.Keep.Length + 1
-        $signature = [type[]](@([object]) * $arity)
-        $delegate = [object].Assembly.GetType("System.Func``$arity").MakeGenericType($signature)
-        $fast = $emitter.Program.DefineField("fast.$symbol", $delegate, 'Public,Static')
-        $emitter.Init.Emit([OpCodes]::Ldnull)
-        $emitter.Init.Emit([OpCodes]::Ldftn, $worker.Method)
-        $emitter.Init.Emit([OpCodes]::Newobj, $delegate.GetConstructors()[0])
-        $emitter.Init.Emit([OpCodes]::Stsfld, $fast)
+    $main = $emitter.Program.DefineMethod('Main', 'Public,Static', [void], [type[]]@())
+    $body = $main.GetILGenerator()
+    $body.Emit([OpCodes]::Call, $emitter.Initialize)
+    foreach ($entry in $entries) {
+        if ($entry -is [string]) { $body.Emit([OpCodes]::Ldstr, $entry) }
+        else { $body.Emit([OpCodes]::Call, $emitter.Compile($entry.Term, $entry.Erase, $null, @())) }
+        $body.Emit([OpCodes]::Call, [Console].GetMethod('WriteLine', [type[]]@([object])))
     }
+    $body.Emit([OpCodes]::Ret)
     $emitter.Init.Emit([OpCodes]::Ret)
     $null = $emitter.Program.CreateType()
 
-    # Generate the IL and managed resource sections in the same PE.
     $il = $data = $null
     $metadata = $builder.GenerateMetadata([ref]$il, [ref]$data)
     $resources = [BlobBuilder]::new()
     $resources.WriteInt32($bytes.Length)
     $resources.WriteBytes($bytes)
     $null = $metadata.AddManifestResource('Public', $metadata.GetOrAddString('PwshDT'), [EntityHandle]::new(), 0)
-    $pe = [ManagedPEBuilder]::new([PEHeaderBuilder]::CreateLibraryHeader(), [MetadataRootBuilder]::new($metadata),
-        $il, $data, $resources, $null, $null, 0, [MethodDefinitionHandle]::new(), 'ILOnly', $null)
+    $entryPoint = [MetadataTokens]::MethodDefinitionHandle($main.MetadataToken -band 0x00ffffff)
+    $pe = [ManagedPEBuilder]::new([PEHeaderBuilder]::CreateExecutableHeader(), [MetadataRootBuilder]::new($metadata),
+        $il, $data, $resources, $null, $null, 0, $entryPoint, 'ILOnly', $null)
     $image = [BlobBuilder]::new()
     $null = $pe.Serialize($image)
     [IO.File]::WriteAllBytes($path, $image.ToArray())
-}
-
-# Older DLLs return plain tuples. Adapt those results only at the prompt.
-# A reference map preserves sharing even across separate run entries.
-function ConvertFrom-LegacyValue($value) {
-    if ($value -isnot [Tuple[int,string,object[]]]) { return $value }
-    if ($seen.ContainsKey($value)) { return $seen[$value] }
-    $fields = $value.Item3.Clone()
-    for ($i = 0; $i -lt $fields.Length; $i++) {
-        $fields[$i] = ConvertFrom-LegacyValue $fields[$i]
-    }
-    $seen[$value] = $emitter.Pack.Invoke(@($value.Item1, $value.Item2, $fields))
-    $seen[$value]
+    $version = [Environment]::Version
+    $config = @{ runtimeOptions = @{
+        tfm = "net$($version.Major).$($version.Minor)"
+        framework = @{ name = 'Microsoft.NETCore.App'; version = "$($version.Major).$($version.Minor).0" }
+        rollForward = 'LatestMajor'
+    }} | ConvertTo-Json -Depth 3
+    [IO.File]::WriteAllText([IO.Path]::ChangeExtension($path, '.runtimeconfig.json'), $config)
 }
 
 function Invoke-Core($entries, $world) {
@@ -617,14 +543,10 @@ function Invoke-Core($entries, $world) {
     }
     $emitter.Init.Emit([OpCodes]::Ret)
     $type = $emitter.Program.CreateType()
-    Initialize-Program $type $world
-    if ($emitter.Legacy) {
-        $seen = [hashtable]::new([Collections.Generic.ReferenceEqualityComparer]::Instance)
-    }
+    $null = $type.GetMethod('Initialize').Invoke($null, $null)
     foreach ($output in $outputs) {
         if ($output -is [string]) { $output; continue }
         $result = $type.GetMethod($output.Name).CreateDelegate([Func[object]]).Invoke()
-        if ($emitter.Legacy) { ConvertFrom-LegacyValue $result }
-        else { $result }
+        $result
     }
 }

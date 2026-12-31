@@ -17,6 +17,7 @@ The built-in `WellFounded` library provides accessibility and well-founded recur
 ## Requirements
 
 - PowerShell 7.5 or later
+- .NET runtime for `dotnet` execution of compiled programs
 
 ## Usage
 
@@ -130,6 +131,44 @@ Expected output
 (S Z)
 ```
 
+## Compile a program
+
+Put library declarations in `Arithmetic.dt`:
+
+```powershell
+use Prelude
+let twice (arg $n : Nat) = ($n + $n)
+```
+
+Put the program in `Main.dt`:
+
+```powershell
+use Arithmetic
+run twice 2
+```
+
+Compile and start it:
+
+```powershell
+Import-Module ./PwshDT.psm1
+Export-DTModule Main ./Main.dll ./Main.dt
+dotnet ./Main.dll
+```
+
+`Export-DTModule` also accepts a script block. It emits `Main.dll` and
+`Main.runtimeconfig.json`. Deploy both files with a compatible .NET runtime.
+The DLL contains the required dependency code and value representation.
+Top-level `run` and `check` commands write their results to standard output.
+Program startup does not require PowerShell or source files.
+
+`use Arithmetic` resolves `Arithmetic.dt` from the source directory, `-ModulePath`,
+or the current directory. Imported modules contain declarations and tactics.
+The compiler stores their Core IR in adjacent `.dtc` files for separate compilation.
+It rebuilds a cache when the source, a dependency, or the compiler changes.
+Cached terms pass kernel checks on load; final IL generation runs at link time.
+Builds with host tactic libraries skip these caches.
+DLL files are final program outputs and cannot be imported with `use`.
+
 ## Syntax notes
 
 - Use bare names for global definitions, constructors and universe levels. Use `$` to bind locals and to refer to their values, including type parameters, pattern variables and proof hypotheses. PwshDT reads the syntax of the block. It does not read PowerShell variable values.
@@ -141,7 +180,7 @@ Expected output
 - In proofs, write `intro $h` and `exact $h`. Use `attempt { ... }` to continue if a tactic fails. Goal patterns use `?A` for captures and `(arg $h : ?A)` for hypotheses. Use literal local names such as `'$h'` as keys in `New-DTTactic -Bindings`.
 - Constructor names share a flat namespace. Prelude defines `Nil` and `Cons` for `List`.
 - Use `check` for types and proofs. Use `run` for runtime values. Treat the host-visible `Fields` array as read-only because results can share nodes.
-- Rebuild exported modules with `Export-DTModule` for the `PwshDT/2` format.
+- `Get-DTVerdict` can check the proof resource in a compiled DLL without loading its code or source modules. Rebuild older DLLs for the `PwshDT/3` proof format.
 
 ## Module Layout
 

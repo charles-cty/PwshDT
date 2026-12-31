@@ -3,22 +3,19 @@ using namespace System.Reflection.Emit
 
 # Keep JIT values in a shared assembly. A result held at the prompt must
 # not keep the program, its code and all its globals alive.
-$valueTypes = @{}
-function Get-ValueType([type] $base) {
-    if ($valueTypes[$base]) { return $valueTypes[$base] }
-    $name = [AssemblyName]::new($base -eq [object] ? 'PwshDT.Runtime' : 'PwshDT.Linked')
-    $module = [AssemblyBuilder]::DefineDynamicAssembly($name, 'RunAndCollect').DefineDynamicModule('Data')
-    $value = $module.DefineType('DtValue', 'Public,Sealed', $base)
+$valueType = $null
+function Get-ValueType($module = $null) {
+    $shared = $null -eq $module
+    if ($shared) {
+        if ($valueType) { return $valueType }
+        $module = [AssemblyBuilder]::DefineDynamicAssembly([AssemblyName]::new('PwshDT.Runtime'), 'RunAndCollect').DefineDynamicModule('Data')
+    }
+    $value = $module.DefineType('DtValue', 'Public,Sealed')
     $types = [type[]]@([int], [string], [object[]])
     $ctor = $value.DefineConstructor('Public', 'Standard', $types)
     $il = $ctor.GetILGenerator()
     $il.Emit([OpCodes]::Ldarg_0)
-    if ($base -ne [object]) {
-        $il.Emit([OpCodes]::Ldarg_1)
-        $il.Emit([OpCodes]::Ldarg_2)
-        $il.Emit([OpCodes]::Ldarg_3)
-    }
-    $il.Emit([OpCodes]::Call, $base.GetConstructors()[0])
+    $il.Emit([OpCodes]::Call, [object].GetConstructor([type[]]@()))
     $fields = @{}
     $names = 'Tag','Name','Fields'
     for ($i = 0; $i -lt $names.Count; $i++) {
@@ -29,15 +26,9 @@ function Get-ValueType([type] $base) {
         $il.Emit([OpCodes]::Stfld, $fields[$name])
     }
     $il.Emit([OpCodes]::Ret)
-    $il = $value.DefineMethod('Pack', 'Public,Static', [object], $types).GetILGenerator()
-    $il.Emit([OpCodes]::Ldarg_0)
-    $il.Emit([OpCodes]::Ldarg_1)
-    $il.Emit([OpCodes]::Ldarg_2)
-    $il.Emit([OpCodes]::Newobj, $ctor)
-    $il.Emit([OpCodes]::Ret)
     Add-ValueDisplay $value $fields
     $node = $value.CreateType()
-    $valueTypes[$base] = $node
+    if ($shared) { $script:valueType = $node }
     $node
 }
 

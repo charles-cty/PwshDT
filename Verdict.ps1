@@ -97,8 +97,8 @@ function Get-DTVerdict {
             $null = Read-Program $Solution $world $answers Solution
         } elseif ($Solution -is [string] -or $Solution -is [IO.FileInfo]) {
             $file = (Resolve-Path -LiteralPath $Solution).ProviderPath
-            $units.Paths += [IO.Path]::GetDirectoryName($file)
-            Import-Unit '' $answers -file $file
+            $reader = Open-Resource ([IO.File]::ReadAllBytes($file))
+            try { Read-Unit $answers } finally { $reader.Dispose() }
         } else { throw 'Expected a script block or assembly path' }
         if ($Bridge) {
             $stage = 'Bridge'

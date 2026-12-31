@@ -2,70 +2,80 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $dir = [IO.Directory]::CreateTempSubdirectory().FullName
 try {
-    $base = Join-Path $dir Arithmetic.dll
-    $lib = Join-Path $dir Double.dll
-    $quote = New-DTTactic { intros; assumption }
-    $null = Export-DTModule Arithmetic $base -Tactics @{ trivial = $quote } {
-        type N : Type = { Z : N; S (arg $n : N) : N }
-        let rec add $n $m = match $n { Z => $m | S $k => S (add $k $m) }
-        let identity $x = $x
-        tactic finish { trivial }
-        tactic fromBase { exact Z }
-        tactic quoteId { intro $p; exact $p }
-        let helper (arg $P : Prop) : (arr $P $P) = { finish }
-    }
-    $null = Export-DTModule Double $lib -ModulePath $dir {
-        use Arithmetic
-        let twice (arg $n : N) = identity (add $n $n)
-        let plusTwo = add 2
-        let example (arg $P : Prop) : (arr $P $P) = { finish }
-    }
+    $base = Join-Path $dir Arithmetic.dt
+    $double = Join-Path $dir Double.dt
+    $main = Join-Path $dir Main.dt
+    $lib = Join-Path $dir Main.dll
+    $source = @'
+type N : Type = { Z : N; S (arg $n : N) : N }
+let rec add $n $m = match $n { Z => $m | S $k => S (add $k $m) }
+let identity $x = $x
+tactic finish { intros; assumption }
+tactic fromBase { exact Z }
+let helper (arg $P : Prop) : (arr $P $P) = { finish }
+'@
+    [IO.File]::WriteAllText($base, $source)
+    [IO.File]::WriteAllText($double, @'
+use Arithmetic
+let twice (arg $n : N) = identity (add $n $n)
+let plusTwo = add 2
+let example (arg $P : Prop) : (arr $P $P) = { finish }
+'@)
+    [IO.File]::WriteAllText($main, @'
+use Double
+use Arithmetic
+let proof (arg $P : Prop) : (arr $P $P) = { finish }
+let shadow (arg $Z : Prop) : N = { fromBase }
+let increase (arg $n : N) = plusTwo (twice $n)
+run increase 1
+run match (twice 2) N { Z => Z | S $k => $k }
+run identity (add 1 1)
+'@)
+    $null = Export-DTModule Main $lib $main
+    $cache = Join-Path $dir Double.dtc
+    $stamp = [datetime]::new(2000, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    [IO.File]::SetLastWriteTimeUtc($cache, $stamp)
+    $null = Export-DTModule Main $lib $main
+    if ([IO.File]::GetLastWriteTimeUtc($cache) -ne $stamp) { throw 'Recompiled unchanged module' }
 
-    # Start with no dynamic types or delegates from the exporter.
-    $child = {
-        param($root, $dir)
-        $ErrorActionPreference = 'Stop'
-        Import-Module (Join-Path $root PwshDT.psm1)
-        $results = Invoke-DT -ModulePath $dir {
-            use Arithmetic
-            use Double
-            use Arithmetic
-            let proof (arg $P : Prop) : (arr $P $P) = { finish }
-            let shadow (arg $Z : Prop) : N = { fromBase }
-            let quoted (arg $P : Prop) : (arr $P $P) = { quoteId }
-            let increase (arg $n : N) = plusTwo (twice $n)
-            run increase 1
-            run match (twice 2) N { Z => Z | S $k => $k }
-            run identity (add 1 1)
-            run twice
-        }
-        if ($results[-1].Method.DeclaringType.Assembly.GetName().Name -cne 'Double') { throw 'Recompiled twice' }
-        if ($results.Count -ne 4) { throw "Unexpected output count $($results.Count)" }
-        $program = $results[-1].Method.DeclaringType
-        if ($program.GetField('fast.in.add').FieldType -ne [Func[object,object,object]]) { throw 'Curried import' }
-        if ($program.GetField('fast.in.identity').FieldType -ne [Func[object,object]]) { throw 'Unerased import' }
-        if (!$program.Assembly.IsCollectible) { throw 'Pinned DLL' }
-        if ($results[0].GetType().Assembly.GetName().Name -ne 'PwshDT.Linked') { throw 'DLL owns data' }
-        $results[0..2] -join ' '
+    # Run only the final output and runtime config in a fresh directory.
+    $output = [IO.Directory]::CreateDirectory((Join-Path $dir output)).FullName
+    Copy-Item -LiteralPath $lib, ([IO.Path]::ChangeExtension($lib, '.runtimeconfig.json')) -Destination $output
+    $out = @(& dotnet (Join-Path $output Main.dll))
+    if ($LASTEXITCODE -or ($out -join ' ') -cne '(S (S (S (S Z)))) (S (S (S Z))) (S (S Z))') {
+        throw "Standalone execution failed $out"
     }
-    $out = @(& (Join-Path $PSHOME pwsh) -NoProfile -CommandWithArgs $child.ToString() $PSScriptRoot $dir)
-    if ($LASTEXITCODE -or $out.Count -ne 1 -or $out[0] -cne '(S (S (S (S Z)))) (S (S (S Z))) (S (S Z))') {
-        throw "Cross-process import failed $out"
-    }
+    $values = Invoke-DT -ModulePath $dir { use Double; run twice 1 }
+    if ("$values" -cne '(S (S Z))') { throw "Wrong cached result $values" }
+    try {
+        Invoke-DT -ModulePath $lib { use Main }
+        throw 'Imported DLL as a source module'
+    } catch { if ($_.Exception.Message -notmatch 'Unknown module Main') { throw } }
 
     function Assert-Report($status, $report) {
         if ($report -isnot [string] -or $report -cnotmatch "^Verdict  $status\b") { throw "$report" }
     }
     $spec = { theorem helper (arg $P : Prop) : (arr $P $P) }
-    Assert-Report ACCEPTED (Get-DTVerdict $spec $lib)
+    # The proof resource is complete even when its source modules are absent.
+    Assert-Report ACCEPTED (Get-DTVerdict $spec (Join-Path $output Main.dll))
     $stronger = { theorem helper (arg $P $Q : Prop) : (arr $P $Q $P) }
-    Assert-Report REJECTED (Get-DTVerdict $stronger $base)
+    Assert-Report REJECTED (Get-DTVerdict $stronger $lib)
     $bridge = {
         let helper (arg $h : pi (arg $P : Prop) (arr $P $P)) (arg $P $Q : Prop) (arg $p : $P) (arg $q : $Q) : $P = $h $P $p
     }
-    Assert-Report ACCEPTED (Get-DTVerdict $stronger $base -Bridge $bridge)
+    Assert-Report ACCEPTED (Get-DTVerdict $stronger $lib -Bridge $bridge)
 
-    # A compiled proof must check without loading the generator or its assembly.
+    [IO.File]::WriteAllText($base, $source.Replace('Z => $m', 'Z => S $m'))
+    $values = Invoke-DT -ModulePath $dir { use Double; run twice 1 }
+    if ("$values" -cne '(S (S (S Z)))' -or [IO.File]::GetLastWriteTimeUtc($cache) -eq $stamp) {
+        throw 'Stale transitive module cache'
+    }
+    [IO.File]::WriteAllText((Join-Path $dir Cycle.dt), 'use Cycle')
+    try {
+        Invoke-DT -ModulePath $dir { use Cycle }
+        throw 'Accepted a dependency cycle'
+    } catch { if ($_.Exception.Message -notmatch 'Cyclic import Cycle') { throw } }
+
     $answer = Join-Path $dir Answer.dll
     $null = Export-DTModule Answer $answer -Tactics @{ host = { New-DTTactic { intros; assumption } } } {
         opaque helper (arg $P : Prop) : (arr $P $P) = { host }
@@ -74,7 +84,6 @@ try {
     if ([AppDomain]::CurrentDomain.GetAssemblies().GetName().Name -ccontains 'Answer') {
         throw 'Verdict loaded executable code'
     }
-
     $null = Export-DTModule Answer $answer {
         axiom assume (arg $P : Prop) : $P
         opaque helper (arg $P : Prop) (arg $h : $P) : $P = assume $P
@@ -87,20 +96,8 @@ try {
         theorem helper (arg $P : Prop) : (arr $P $P)
     } $answer -AllowedAxioms assume)
 
-    $null = Export-DTModule Answer $answer { type N : Type = {} }
-    try {
-        Invoke-DT -ModulePath $dir { use Answer; use Arithmetic }
-        throw 'Accepted conflicting types'
-    } catch { if ($_.Exception.Message -notmatch 'conflict N') { throw } }
-    try {
-        $null = Export-DTModule Arithmetic $answer -ModulePath $dir { use Double }
-        throw 'Accepted a dependency cycle'
-    } catch { if ($_.Exception.Message -notmatch 'Cyclic import') { throw } }
-
-    $null = Export-DTModule Arithmetic $base { axiom fake : Prop }
-    Assert-Report REJECTED (Get-DTVerdict $spec $lib)
-    [IO.File]::WriteAllBytes($base, [byte[]](0,1,2))
-    Assert-Report REJECTED (Get-DTVerdict $spec $base)
+    [IO.File]::WriteAllBytes($answer, [byte[]](0,1,2))
+    Assert-Report REJECTED (Get-DTVerdict $spec $answer)
 
     # Vary only the signature in a complete identity proof.
     & (Get-Module PwshDT) {
@@ -110,7 +107,7 @@ try {
         $params = @(@{ Variable = $p; Domain = New-Node Sort 0L }, @{ Variable = $h; Domain = $p })
         foreach ($kind in 'Valid','Meta','Var','Const','Sort','Lam') {
             $writer = [IO.BinaryWriter]::new([IO.MemoryStream]::new())
-            $writer.Write('PwshDT/2')
+            $writer.Write('PwshDT/3')
             $writer.Write('Bad')
             $writer.Write([uint16]0)
             $writer.Write('Def')
@@ -173,13 +170,11 @@ try {
           | Nil => Nil
           | Cons $h $tail $i $j => Cons $i $j
         }
-    }
-    $values = Invoke-DT -ModulePath $dir {
-        use Answer
         run idU Nat (first Nat (Join Nat (Single Nat (Leaf Nat Z))))
         run copy (Node (Cons tip Nil))
     }
-    if (($values -join ' ') -cne 'Z (Node (Cons (Node Nil) Nil))') { throw "Bad recursive layout $values" }
+    $out = @(& dotnet $answer)
+    if ($LASTEXITCODE -or ($out -join ' ') -cne 'Z (Node (Cons (Node Nil) Nil))') { throw "Bad recursive layout $out" }
 } finally {
     [IO.Directory]::Delete($dir, $true)
 }
