@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Inductive.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 . "$PSScriptRoot/Patterns.ps1"
+. "$PSScriptRoot/Prelude.ps1"
 . "$PSScriptRoot/Logic.ps1"
 . "$PSScriptRoot/Verdict.ps1"
 
@@ -384,6 +385,10 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         $site.Current = $line[0].Extent
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
         $command, $name = $line[0].Extent.Text, $line[1]
+        if ($command -ceq 'use' -and $name.Extent.Text -ceq 'Prelude' -and $line.Count -eq 2) {
+            $null = Read-Program $prelude $world $names Prelude
+            continue
+        }
         if ($command -ceq 'use' -and $name.Extent.Text -ceq 'Logic' -and $line.Count -eq 2) {
             # Check the fixed signatures in isolation. User names cannot redirect a primitive.
             $imports = [hashtable]::new([StringComparer]::Ordinal)

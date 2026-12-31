@@ -73,3 +73,18 @@ $values = Invoke-DT {
     run (last (build Z) Z)
 }
 if (($values -join ' ') -cne 'Z (S Z)') { throw 'Incorrect tail recursion' }
+
+# Use the same recursive library function in a proof and in JIT code.
+$values = Invoke-DT {
+    use Prelude
+    type Same (x Nat) : (arr Nat Prop) = { Refl : (Same x x) }
+    let sum : (Same (foldLeft add Z @(1,2)) 3) = { rfl }
+    run (@(1,2) | map S | reverse | head)
+    run (foldLeft add Z @(1,2))
+    run (1 + 2 * 2)
+    run (2 -lt 3)
+    run (let local x = x in ((local Z), (local true)))
+}
+if (($values -join ' ') -cne '(Some (S (S (S Z)))) (S (S (S Z))) (S (S (S (S (S Z))))) true (Pair Z true)') {
+    throw "Wrong prelude results $values"
+}
