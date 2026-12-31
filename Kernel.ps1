@@ -33,8 +33,9 @@ function Test-Logical($type, $scope) {
     (Get-Sort $head $scope) -eq 0
 }
 
-# The optional erasure table holds logical terms and branch layouts.
-# It never authorizes a check.
+# During admission, all local scopes share the declaration's set of symbolic
+# levels. Collect them while typing, including domains and erased proofs.
+# The optional erasure table never authorizes a check.
 function Get-TermType($term, $scope, $erase = $null) {
     $parts = $term.Kids
     $actual = switch ($term.Kind) {
@@ -44,10 +45,15 @@ function Get-TermType($term, $scope, $erase = $null) {
         }
         Const {
             if (!$world[$term.Data]) { throw "Unknown constant $term" }
+            foreach ($u in $term.Data.Levels) {
+                if ($u -is [Level] -and $scope['Levels']) { $scope.Levels[$u] = $true }
+            }
             $world[$term.Data].Type
         }
         Sort {
-            if ($term.Data -isnot [Level] -and $term.Data -lt 0) { throw 'Invalid sort' }
+            if ($term.Data -is [Level]) {
+                if ($scope['Levels']) { $scope.Levels[$term.Data] = $true }
+            } elseif ($term.Data -lt 0) { throw 'Invalid sort' }
             New-Node Sort (New-Level succ $term.Data)
         }
         { $_ -in 'Lam','Pi' } {
@@ -72,6 +78,9 @@ function Get-TermType($term, $scope, $erase = $null) {
             $result.Copy(@{ ($term.Data) = $parts[0] }, $false)
         }
         Elim {
+            foreach ($u in $term.Data.Family.Levels) {
+                if ($u -is [Level] -and $scope['Levels']) { $scope.Levels[$u] = $true }
+            }
             $type = Get-TermType $parts[0] $scope $erase
             $plan = Get-Plan (Get-Elimination $type) $term.Data $parts[1]
             $count = $plan.Cases.Length
@@ -103,10 +112,22 @@ function Get-TermType($term, $scope, $erase = $null) {
     $actual
 }
 
+# A specialization may bind a compound level such as max u v.
+function Assert-ClosedLevels($symbol, $used) {
+    $bound = @(foreach ($level in $symbol.Levels) { Get-Parameters $level })
+    foreach ($level in $used.Keys) {
+        foreach ($param in (Get-Parameters $level)) {
+            if ($param -notin $bound) { throw "Free universe $param in $symbol" }
+        }
+    }
+}
+
 # Only the kernel extends the environment. A source definition and each
 # universe specialization pass through the same admission rule.
 function Add-Postulate($symbol, $signature, $kind, $standard) {
-    $null = Get-Sort $signature @{}
+    $scope = @{ Levels = @{} }
+    $null = Get-Sort $signature $scope
+    Assert-ClosedLevels $symbol $scope.Levels
     $world.Add($symbol, @{
         Kind = $kind
         Type = $signature
@@ -117,10 +138,12 @@ function Add-Postulate($symbol, $signature, $kind, $standard) {
 }
 
 function Add-Definition($symbol, $body, $signature = $null, $kind = 'Def', $marked = $false) {
-    if ($signature) { $null = Get-Sort $signature @{} }
+    $scope = @{ Levels = @{} }
+    if ($signature) { $null = Get-Sort $signature $scope }
     $erase = @{}
-    $actual = Get-TermType $body @{} $erase
+    $actual = Get-TermType $body $scope $erase
     if ($signature) { Assert-Equal $actual $signature }
+    Assert-ClosedLevels $symbol $scope.Levels
     if (!$marked) { Assert-Computable $body $erase }
     $world.Add($symbol, @{
         Kind = $kind
@@ -134,7 +157,9 @@ function Add-Definition($symbol, $body, $signature = $null, $kind = 'Def', $mark
 
 # A pending family may occur in its fields but cannot be eliminated.
 function New-Family($name, $signature, $offset) {
-    $null = Get-Sort $signature @{}
+    # The block's levels are known only after reading the constructor types.
+    $used = @{}
+    $null = Get-Sort $signature @{ Levels = $used }
     $tel = Get-Telescope $signature
     if ($tel.Tail.Kind -ne 'Sort') { throw 'An inductive family must end in a sort' }
     if ($tel.Tail.Data -and !(Test-Bound 1 $tel.Tail.Data)) {
@@ -149,6 +174,7 @@ function New-Family($name, $signature, $offset) {
         Type = $signature
         Parameters = $params
         Scope = $scope
+        PendingLevels = $used
         Arity = $tel.Binders.Length
         Sort = $tel.Tail.Data
         Constructors = $null
@@ -180,11 +206,12 @@ function Read-Constructors($family, $constructors, $symbols) {
     $info = $world[$family.Data]
     if ($null -ne $info.Constructors) { throw "Already defined $family" }
     $params = @($info.Parameters.ForEach('Variable'))
+    $scope = $info.Scope + @{ Levels = $info.PendingLevels }
     $ctors = @()
     $info.Singleton = !$info.Sort -and $constructors.Length -eq 1
     foreach ($entry in $constructors) {
         $tel = Get-Telescope $entry.Type
-        $locals = $info.Scope
+        $locals = $scope
         $fields = @()
         $slot = 0
         $result = (Get-Spine $tel.Tail).Arguments
@@ -225,6 +252,8 @@ function Read-Constructors($family, $constructors, $symbols) {
             Binders = $info.Parameters + $tel.Binders
         }
     }
+    Assert-ClosedLevels $family.Data $scope.Levels
+    $info.Remove('PendingLevels')
     $info.K = !$info.Sort -and $ctors.Length -eq 1 -and !$ctors[0].Fields.Length
     $info.Pending = $ctors
 }

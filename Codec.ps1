@@ -25,7 +25,11 @@ function Read-LevelData {
             if ($u -lt 0) { throw 'Negative universe' }
             $u
         }
-        param { $levels[$reader.ReadUInt16()] }
+        param {
+            $index = $reader.ReadUInt16()
+            if ($index -ge $levels.Length) { throw 'Invalid universe index' }
+            $levels[$index]
+        }
         succ { New-Level succ (Read-LevelData) }
         { $_ -cin 'max','imax' } { New-Level $op (Read-LevelData) (Read-LevelData) }
         default { throw 'Invalid universe tag' }
@@ -80,7 +84,11 @@ function Read-Term($locals = @()) {
     switch -CaseSensitive ($kind) {
         Sort { New-Node Sort (Read-LevelData) }
         Const { Read-Reference }
-        Var { $locals[$reader.ReadUInt16()] }
+        Var {
+            $index = $reader.ReadUInt16()
+            if ($index -ge $locals.Length) { throw 'Invalid variable index' }
+            $locals[$index]
+        }
         { $_ -cin 'Lam','Let','Pi' } {
             $label = $reader.ReadString()
             if ($label -cnotmatch '\A[A-Za-z_][A-Za-z0-9_.]*\z') { throw 'Invalid binder name' }

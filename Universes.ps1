@@ -28,6 +28,7 @@ function Get-Parameters($level, $guardsOnly = $false) {
         if (!$guardsOnly) { $level }
         return
     }
+    if ($level.Op -notin 'succ','max','imax') { throw "Invalid universe operator $($level.Op)" }
     Get-Parameters $level.Left $guardsOnly
     Get-Parameters $level.Right ($guardsOnly -and $level.Op -ne 'imax')
 }
@@ -87,16 +88,26 @@ function Read-Level($node) {
     throw "Invalid universe $node"
 }
 
-function Get-DeclaredLevels($terms) {
-    if (!$universes.Count) { return }
-    $free = @(foreach ($term in $terms) { if ($term) { Get-FreeLevels $term } })
-    $universes.Values.Where({ $_ -in $free })
+function Get-DeclaredLevels($terms, $implicit = @()) {
+    # Explicit levels come first. ML instantiation expects its levels last.
+    $free = [ordered]@{}
+    foreach ($term in $terms) {
+        if ($term) { foreach ($param in (Get-FreeLevels $term)) { $free[$param] = $true } }
+    }
+    foreach ($param in $universes.psbase.Values) {
+        if ($free.Contains($param)) { $free.Remove($param); $param }
+    }
+    foreach ($param in $free.Keys) { if ($param -notin $implicit) { $param } }
+    $implicit -ne 1
 }
 
 function Get-FreeLevels($term) {
     if ($term.Kind -eq 'Sort') { Get-Parameters $term.Data }
     if ($term.Kind -eq 'Const') {
         foreach ($level in $term.Data.Levels) { Get-Parameters $level }
+    }
+    if ($term.Kind -eq 'Elim') {
+        foreach ($level in $term.Data.Family.Levels) { Get-Parameters $level }
     }
     foreach ($part in $term.Kids) { Get-FreeLevels $part }
 }
@@ -236,6 +247,17 @@ function Select-Instance($head, $arguments, $scope, $goal) {
         } else { continue }
         Add-LevelConstraint $map $symbol $target $level
     }
-    $levels = @(foreach ($param in $symbol.Levels) { $map[$param] ?? $param })
+    # An expected function type can fix the levels of a partial application.
+    while ($goal -and $type.Kind -eq 'Pi' -and $goal.Kind -eq 'Pi') {
+        if ($type.Kids[0].Kind -eq 'Sort' -and $goal.Kids[0].Kind -eq 'Sort') {
+            Add-LevelConstraint $map $symbol $type.Kids[0].Data $goal.Kids[0].Data
+        }
+        $type = $type.Kids[1]
+        $goal = $goal.Kids[1]
+    }
+    # Each use owns its unsolved levels. Never capture the declaration's rigid parameters.
+    $levels = @(foreach ($param in $symbol.Levels) {
+        $map[$param] ?? (New-Level param $param.Left)
+    })
     Get-Instance $symbol $levels
 }

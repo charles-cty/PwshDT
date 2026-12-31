@@ -80,8 +80,8 @@ function Get-DTVerdict {
     try {
         $units = New-Units $ModulePath
         $null = Read-Program $Spec $world $trusted Spec $targets
-        if (!$targets.Count) { throw 'Expected at least one theorem in Spec' }
-        foreach ($name in $targets.Keys) {
+        if (!$targets.psbase.Count) { throw 'Expected at least one theorem in Spec' }
+        foreach ($name in $targets.psbase.Keys) {
             if ($trusted[$name]) { throw "Target $name already exists in Spec" }
             Add-Dependencies $targets[$name].Type Spec
         }
@@ -103,10 +103,10 @@ function Get-DTVerdict {
         if ($Bridge) {
             $stage = 'Bridge'
             $adapters = $answers.Clone()
-            foreach ($name in $targets.Keys) { $adapters.Remove($name) }
+            foreach ($name in $targets.psbase.Keys) { $adapters.Remove($name) }
             $null = Read-Program $Bridge $world $adapters Bridge
         }
-        foreach ($name in $targets.Keys) {
+        foreach ($name in $targets.psbase.Keys) {
             $stage = "Bridge for $name"
             Test-Target $name $targets[$name]
         }
@@ -146,7 +146,7 @@ function Format-Verdict {
     $lines = @(
         "Verdict  $status"
         if ($reason) { "$stage  $reason" }
-        foreach ($name in $targets.Keys) {
+        foreach ($name in $targets.psbase.Keys) {
             $target = $targets[$name]
             "Theorem  $name"
             if ($target.Levels.Length) { "Universes  $($target.Levels -join ', ')" }

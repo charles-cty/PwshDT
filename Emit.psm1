@@ -302,6 +302,13 @@ class Emitter {
         } elseif ($head.Kind -eq 'Direct') { $worker = $head.Data }
         if ($head.Kind -eq 'Elim') {
             $layout = $frame.Erase[$head]
+            # An empty elimination has no tag to inspect, even when the proof was erased.
+            if (!$layout.Branches.Length) {
+                $il.Emit([OpCodes]::Ldstr, "Unreachable empty elimination of $($head.Data.Family).")
+                $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@([string])))
+                $il.Emit([OpCodes]::Throw)
+                return
+            }
             # Mutual motives can have different result arities.
             $start = $head.Data.Induct -and $this.World[$head.Data.Family].Group.Length -gt 1 ? 0 : $n
             $vars = @($layout.Self)

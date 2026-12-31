@@ -84,6 +84,7 @@ $world = @{}
 $bad = [Symbol]::new('bad', @())
 Assert-Failure 'Type mismatch' { Add-Definition $bad $type $type }
 Assert-Failure 'Unknown constant' { Add-Definition $bad (New-Node Const $bad) }
+Assert-Failure 'Free universe' { Add-Definition $bad (New-Node Lam $x @((New-Node Sort (New-Level param u)), $x)) }
 if ($world.Count) { throw 'Rejected definition entered the environment' }
 
 $family = New-Family N $type 0

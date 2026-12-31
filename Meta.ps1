@@ -17,7 +17,7 @@ function Add-Tactic($name, $value) {
 function New-Registry($libraries) {
     $tactics = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($library in $libraries) {
-        foreach ($key in $library.Keys) { Add-Tactic $key $library[$key] }
+        foreach ($key in $library.psbase.Keys) { Add-Tactic $key $library[$key] }
     }
     $tactics
 }
@@ -37,10 +37,10 @@ function Read-Quotation($block, $globals = $null) {
 }
 
 function New-DTTactic([scriptblock] $Script, [hashtable] $Bindings = @{}, [scriptblock] $Then) {
-    if (!$Bindings.Count -and !$Then) { return Read-Quotation $Script.Ast }
+    if (!$Bindings.psbase.Count -and !$Then) { return Read-Quotation $Script.Ast }
     $steps = @(Read-Steps $Script.Ast)
-    if ($Bindings.Count) {
-        foreach ($term in $Bindings.Values) {
+    if ($Bindings.psbase.Count) {
+        foreach ($term in $Bindings.psbase.Values) {
             if ($term -isnot [Term]) { throw 'Expected DT terms as bindings' }
         }
         $steps = @(@{ Op = 'Bind'; Values = $Bindings.Clone(); Steps = $steps })

@@ -244,7 +244,7 @@ function Invoke-Proof($script, $scope, $goal) {
                     if (!$state.Goals.Count) { throw [ProofFailure]::new('No goals') }
                     $end = @{ Op = 'Restore'; Captures = $state.Captures }
                     $state.Captures = $state.Captures.Clone()
-                    foreach ($key in $step.Values.Keys) {
+                    foreach ($key in $step.Values.psbase.Keys) {
                         $outerName = $state.Goals[0].Names[$key]
                         if ($step['Global'] -and $outerName -eq $step.Values[$key]) { continue }
                         $state.Captures[$key] = @{ Outer = $outerName; Term = $step.Values[$key]; Global = $step['Global'] }

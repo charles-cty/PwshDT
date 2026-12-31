@@ -39,11 +39,13 @@ Assert-Rejected 'Unsolved hole' { let ignore (implicit A Type) (x Type) = x; che
 $values = Invoke-DT {
     type N : Type = { Z : N; S (n N) : N }
     let pred2 (x N) = (match x { S (S k) => k; _ => Z })
+    let bothZero (x N) (y N) = (match x,y { case Z Z => 1; case _ _ => Z })
     let rec min (x N) (y N) : N = (match x,y {
         case (S a) (S b) => (S (min a b))
         case _ _ => Z
     })
     let rec plus (a N) (n N) : N = (match n { Z => a; S k => (plus (S a) k) })
+    run (bothZero 0 0)
     run (pred2 1)
     run (pred2 4)
     run (min 3 1)
@@ -51,7 +53,7 @@ $values = Invoke-DT {
     run (let rec copy (x N) = (match x { Z => Z; S k => (S (copy k)) }) in (copy 1))
     run (let f x = x in (f Z))
 }
-if (($values -join ' ') -cne 'Z (S (S Z)) (S Z) (S (S (S Z))) (S Z) Z') { throw "Wrong match $values" }
+if (($values -join ' ') -cne '(S Z) Z (S (S Z)) (S Z) (S (S (S Z))) (S Z) Z') { throw "Wrong match $values" }
 Assert-Rejected 'must decrease' {
     type N : Type = { Z : N; S (n N) : N }
     let rec loop (x N) : N = (match x { Z => Z; S k => (loop x) })
@@ -97,7 +99,7 @@ $zero, $step = Invoke-DT {
 $one = [Threading.Tasks.Task[object]]::Factory.StartNew($step, $zero).GetAwaiter().GetResult()
 if (![object]::ReferenceEquals($one.Fields[0], $zero) -or "$one" -cne '(S Z)') { throw 'Lost shared node' }
 $node = $one.GetType()
-if (!$node.IsSealed -or $node.GetFields().Where({ !$_.IsInitOnly }).Count) { throw 'Mutable node' }
+if (!$node.IsSealed -or $node.GetFields().Where({ !$_.IsInitOnly }).Count) { throw 'Expected a sealed node with read-only fields' }
 foreach ($assembly in $node.Assembly, $step.Method.Module.Assembly) {
     if ($assembly.GetReferencedAssemblies().Name -match 'PowerShell|System.Management.Automation') {
         throw "Host dependency in $assembly"

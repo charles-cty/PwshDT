@@ -192,6 +192,12 @@ Assert-Rejected 'Type mismatch' {
 }
 Assert-Rejected 'Use check' { run Type }
 Assert-Rejected 'Use check' { type P : Prop = { Proof : P }; run Proof }
+Assert-Rejected 'Unreachable empty elimination of Void' {
+    type Void : Prop = {}
+    type N : Type = { Z : N }
+    axiom impossible : Void
+    run (match impossible N {})
+}
 Assert-Rejected 'Tests.ps1:\d+:\d+.*Unknown name' { run (missing Z) }
 
 $more = Invoke-DT {
@@ -221,7 +227,7 @@ $more = Invoke-DT {
     let f (x N) = ($x + 2 * $x)
     run (f 1)
     run (& (fn (x N) => (-$x)) 1)
-    run (Z | S | add 1)
+    run (,0 | S | add 1)
     run (0,1)
     run @(0,1)
 
@@ -251,6 +257,7 @@ $expected = @(
     '(S (S (S Z)))', 'Z', '(S (S Z))', '(Pair Z (S Z))', '(Cons Z (Cons (S Z) Nil))'
     '(Mk Z)', '(S Z)', '(S (S Z))'
 )
+if ($more.Count -ne $expected.Count + 3) { throw "Unexpected output count $($more.Count)" }
 for ($i = 0; $i -lt $expected.Count; $i++) {
     if ($more[$i].ToString() -cne $expected[$i]) { throw "Result $i was $($more[$i])" }
 }

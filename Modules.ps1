@@ -45,7 +45,7 @@ function Get-Builtin($name) {
     $refs = [hashtable]::new([StringComparer]::Ordinal)
     $null = Read-Program $library $world $refs Library
     if ($name -ceq 'Logic') {
-        foreach ($key in @($refs.Keys)) {
+        foreach ($key in @($refs.psbase.Keys)) {
             if ($key -cin $logicExports) { continue }
             $world[$refs[$key].Data].Private = $true
             $refs.Remove($key)
@@ -80,7 +80,7 @@ function Import-Unit($name, $destination, $expected = $null, $file = $null) {
         }
         $unit.Busy = $false
     }
-    foreach ($key in $unit.Refs.Keys) {
+    foreach ($key in $unit.Refs.psbase.Keys) {
         $ref = $unit.Refs[$key]
         if ($destination[$key] -eq $ref) { continue }
         if ($destination[$key]) { throw "Module name conflict $key" }
@@ -116,7 +116,7 @@ function Read-Unit($refs) {
         try { $type = $context.LoadFromStream([IO.MemoryStream]::new($image)).GetType('Program', $true) }
         finally { $context.Unload() }
         Initialize-Program $type $world
-        foreach ($key in $refs.Keys) {
+        foreach ($key in $refs.psbase.Keys) {
             if ($inherited[$key]) { continue }
             $field = $type.GetField("out.$key")
             if ($field) { $world[$refs[$key].Data].Runtime = $field }
@@ -139,7 +139,7 @@ function Export-DTModule {
     $computed = @{}
     $tactics = New-Registry $Libraries
     $exports = [hashtable]::new([StringComparer]::Ordinal)
-    foreach ($key in $tactics.Keys) {
+    foreach ($key in $tactics.psbase.Keys) {
         $value = $tactics[$key]
         if ($value -is [scriptblock]) { continue }
         if ($value -isnot [Tactic] -or !$value.Source) { throw "Cannot persist captured tactic $key" }
@@ -149,19 +149,19 @@ function Export-DTModule {
     $writer = [IO.BinaryWriter]::new([IO.MemoryStream]::new())
     $writer.Write('PwshDT/1')
     $writer.Write($Name)
-    $writer.Write([uint16]$units.Loaded.Count)
+    $writer.Write([uint16]$units.Loaded.psbase.Count)
     $imports = @{}
-    foreach ($key in $units.Loaded.Keys) {
+    foreach ($key in $units.Loaded.psbase.Keys) {
         if ($key -ceq $Name) { throw "Cyclic import $Name" }
         $unit = $units.Loaded[$key]
         $writer.Write([string]$key)
         $writer.Write([string]$unit.Hash)
-        foreach ($ref in $unit.Refs.Values) { $imports[$ref.Data] = $true }
+        foreach ($ref in $unit.Refs.psbase.Values) { $imports[$ref.Data] = $true }
     }
     $symbols = @($world.Keys.Where({ $_ -eq $_.Origin -and !$imports[$_] -and !$world[$_]['Private'] }))
     Write-Declarations $symbols
-    $writer.Write([uint16]$exports.Count)
-    foreach ($key in $exports.Keys) {
+    $writer.Write([uint16]$exports.psbase.Count)
+    foreach ($key in $exports.psbase.Keys) {
         $writer.Write([string]$key)
         $writer.Write($exports[$key])
     }

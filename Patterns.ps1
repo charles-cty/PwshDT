@@ -100,7 +100,7 @@ function Get-PatternArms($surface, $column, $plan) {
             $next.Names = $row.Names.Clone()
             $next.Tests = [ordered]@{}
             if ($rec) {
-                foreach ($key in $row.Names.Keys) {
+                foreach ($key in $row.Names.psbase.Keys) {
                     $alias = $rename[$row.Names[$key]]
                     if ($alias) { $next.Names[$key] = $alias }
                 }

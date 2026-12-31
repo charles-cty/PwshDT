@@ -143,7 +143,8 @@ function New-Refinement($pattern, $index, $goal, $level) {
 }
 
 function Get-RefinedGoal($plan, $goal, $major, $scope) {
-    $level = Get-Sort $goal $scope
+    # Only index refinement needs a sort. A nested match can still have an open result type.
+    if ($plan.Binders.Length -gt 1) { $level = Get-Sort $goal $scope }
     if ($major.Kind -eq 'Var') {
         $goal = $goal.Copy(@{ ($major) = $plan.Binders[-1].Variable }, $false)
     }
@@ -179,14 +180,14 @@ function Expand-Case($term, $scope, $goal) {
     $plan = Get-Plan $plan $rule
     if ($null -ne $surface.Rows) { Get-PatternArms $surface $term.Kids[0] $plan }
     $absurd = [object]::new()
-    $missing = !$surface.Open -and $plan.Branches.Length -gt $surface.Arms.Count
+    $missing = !$surface.Open -and $plan.Branches.Length -gt $surface.Arms.psbase.Count
     $dependent = $goal -and $surface.Rows -and !$surface.Rec -and $term.Kids[1].Kind -eq 'Hole' -and
         (Test-Dependency $goal (@($major.Term) + @($plan.Arguments | Select-Object -Skip $plan.Params.Length)))
     $refine = ($missing -or $surface.Refine -or $dependent) -and $surface.Constant -and
         (!$rule.Induct -or $plan.Cases.Length -eq 1)
     if ($missing -and (!$refine -or $plan.Binders.Length -eq 1)) { throw "Incomplete branches for $family" }
     $tags = @($plan.Branches.ForEach({ $_.Ref.Data.Name }))
-    foreach ($name in $surface.Arms.Keys) {
+    foreach ($name in $surface.Arms.psbase.Keys) {
         if ($name -cnotin $tags) { throw "Unexpected branch $name" }
     }
     $body = $term.Kids[1]

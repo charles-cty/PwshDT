@@ -214,7 +214,9 @@ function Read-Call($command, $names) {
         }
         explicit {
             if ($words.Count -ne 2) { throw 'Expected explicit name' }
-            return Read-Name $words[1].Extent.Text $names $true
+            $ref = Read-Name $words[1].Extent.Text $names $true
+            if ($ref.Kind -eq 'Const' -and $ref.Data.Levels.Length) { return New-Node Poly $ref.Data }
+            return $ref
         }
         at {
             $ref = Read-Name $words[1].Extent.Text $names $true
@@ -269,8 +271,8 @@ function Read-Pipeline($pipeline, $names) {
 function New-Literal($name, $fields, $names) {
     if ($fields.Length -eq 1) { return $fields[0] }
     $ctor = Read-Name $name $names $true
+    if ($ctor.Kind -ne 'Const' -or $world[$ctor.Data].Kind -ne 'Ctor') { throw "Expected constructor $name" }
     if ($ctor.Data.Levels.Length) { $ctor = New-Node Poly $ctor.Data }
-    if ($ctor.Kind -notin 'Const','Poly' -or $world[$ctor.Data].Kind -ne 'Ctor') { throw "Expected constructor $name" }
     $params = @(for ($i = 0; $i -lt $world[$ctor.Data].Offset; $i++) { New-Node Hole implicit })
     if (!$fields.Length) { return New-Application $ctor $params }
     $tail = $fields[-1]
@@ -303,7 +305,7 @@ function Read-Expression($node, $names, [switch] $Explicit) {
             New-Application (Read-Name $name $names) (Read-Expression $node.Child $names)
         }
         { $_ -is [ArrayLiteralAst] } {
-            $items = foreach ($item in $node.Elements) { Read-Expression $item $names }
+            $items = @(foreach ($item in $node.Elements) { Read-Expression $item $names })
             New-Literal Pair $items $names
         }
         { $_ -is [ArrayExpressionAst] } {
@@ -401,7 +403,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     }
     $scope = @{}
     $definitions = @{}
-    $universes = [ordered]@{}
+    $universes = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
     $names ??= [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Commands $Program.Ast)) {
         $site.Current = $line[0].Extent
@@ -483,7 +485,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         }
         $body = New-Abstraction Lam $params $rhs
         $candidate = Expand-Core $body $goal -Generalize
-        $levels = @(Get-DeclaredLevels @($candidate.Term, $goal)) + @($candidate.Levels -ne 1)
+        $levels = @(Get-DeclaredLevels @($candidate.Term, $goal) $candidate.Levels)
         $symbol = [Symbol]::new($name, $levels)
         $symbol.Implicit = $candidate.Levels.Length
         $symbol.Omitted = $header.Omitted

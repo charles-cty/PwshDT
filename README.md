@@ -139,6 +139,7 @@ Output:
 - In operator expressions and comma/array literals like `($x + 1)` or `($x, $y)`, variables require `$`.
 - Constructor names share a flat namespace. `Prelude` already defines `Nil` and `Cons` for `List`.
 - Use `check` for types and proofs. Use `run` for runtime values.
+- Treat runtime values as read-only. The host can access the `Fields` array directly. Changing an element can affect other results that share the same node.
 - Built-in libraries are `use Prelude`, `use Logic`, and `use WellFounded`.
 - `Get-DTVerdict` checks a proof script against a specification and reports required axioms.
 

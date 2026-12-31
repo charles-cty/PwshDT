@@ -38,6 +38,7 @@ try {
             run twice
         }
         if ($results[-1].Method.DeclaringType.Assembly.GetName().Name -cne 'Double') { throw 'Recompiled twice' }
+        if ($results.Count -ne 4) { throw "Unexpected output count $($results.Count)" }
         $program = $results[-1].Method.DeclaringType
         if ($program.GetField('fast.in.add').FieldType -ne [Func[object,object,object]]) { throw 'Curried import' }
         if ($program.GetField('fast.in.identity').FieldType -ne [Func[object,object]]) { throw 'Unerased import' }
@@ -45,11 +46,13 @@ try {
         if ($results[0].GetType().Assembly.GetName().Name -ne 'PwshDT.Linked') { throw 'DLL owns data' }
         $results[0..2] -join ' '
     }
-    $out = & (Join-Path $PSHOME pwsh) -NoProfile -CommandWithArgs $child.ToString() $PSScriptRoot $dir
-    if ($LASTEXITCODE -or $out -cne '(S (S (S (S Z)))) (S (S (S Z))) (S (S Z))') { throw "Cross-process import failed $out" }
+    $out = @(& (Join-Path $PSHOME pwsh) -NoProfile -CommandWithArgs $child.ToString() $PSScriptRoot $dir)
+    if ($LASTEXITCODE -or $out.Count -ne 1 -or $out[0] -cne '(S (S (S (S Z)))) (S (S (S Z))) (S (S Z))') {
+        throw "Cross-process import failed $out"
+    }
 
     function Assert-Report($status, $report) {
-        if ($report -cnotmatch "^Verdict  $status\b") { throw $report }
+        if ($report -isnot [string] -or $report -cnotmatch "^Verdict  $status\b") { throw "$report" }
     }
     $spec = { theorem helper (P Prop) : (arr P P) }
     Assert-Report ACCEPTED (Get-DTVerdict $spec $lib)
@@ -97,10 +100,13 @@ try {
     [IO.File]::WriteAllBytes($base, [byte[]](0,1,2))
     Assert-Report REJECTED (Get-DTVerdict $spec $base)
 
-    # Invalid encoded nodes must fail even when the PE itself is well formed.
+    # Vary only the signature in a complete identity proof.
     & (Get-Module PwshDT) {
         param($file)
-        foreach ($kind in 'Meta','Var','Const','Sort','Lam') {
+        $p = New-Node Var P
+        $h = New-Node Var h
+        $params = @(@{ Variable = $p; Domain = New-Node Sort 0L }, @{ Variable = $h; Domain = $p })
+        foreach ($kind in 'Valid','Meta','Var','Const','Sort','Lam') {
             $writer = [IO.BinaryWriter]::new([IO.MemoryStream]::new())
             $writer.Write('PwshDT/1')
             $writer.Write('Bad')
@@ -109,29 +115,37 @@ try {
             $writer.Write([uint16]0)
             $writer.Write('helper')
             $writer.Write(0)
-            $writer.Write($kind)
-            switch ($kind) {
-                Var { $writer.Write([uint16]0) }
-                Const { $writer.Write('unknown') }
-                Sort { $writer.Write('param'); $writer.Write([uint16]0) }
+            if ($kind -ne 'Valid') { $writer.Write($kind) }
+            $reason = switch ($kind) {
+                Valid { Write-Term (New-Abstraction Pi $params $p) }
+                Meta { 'Invalid Core tag' }
+                Var { $writer.Write([uint16]0); 'Invalid variable index' }
+                Const { $writer.Write('unknown'); 'Unknown declaration unknown' }
+                Sort { $writer.Write('param'); $writer.Write([uint16]0); 'Invalid universe index' }
+                Lam { $writer.Write('!'); 'Invalid binder name' }
             }
+            $writer.Write($false)
+            Write-Term (New-Abstraction Lam $params $h)
+            $writer.Write('End')
+            $writer.Write([uint16]0)
             Save-CoreModule @{} @() Bad ($writer.BaseStream.ToArray()) $file
             $report = Get-DTVerdict { theorem helper (P Prop) : (arr P P) } $file
-            if ($report -notmatch '^Verdict  REJECTED\s+Solution ') { throw $report }
+            $pattern = $reason ? "^Verdict  REJECTED\s+Solution  $reason" : '^Verdict  ACCEPTED\b'
+            if ($report -isnot [string] -or $report -cnotmatch $pattern) { throw "$kind $report" }
         }
     } $answer
 
     $null = Export-DTModule Answer $answer {
         use Logic
         universe u v
-        opaque ext = (at funext u v)
+        opaque Keys = funext
         opaque em = Classical.em
         noncomputable let choice = (at Classical.choice u)
     }
     $logicSpec = {
         use Logic
         universe i j
-        theorem ext (A (Sort i)) (B (arr A (Sort j))) (f (pi (x A) (B x))) (g (pi (x A) (B x))) : (
+        theorem Keys (A (Sort i)) (B (arr A (Sort j))) (f (pi (x A) (B x))) (g (pi (x A) (B x))) : (
             arr (pi (x A) (Eq (B x) (f x) (g x))) (Eq (pi (x A) (B x)) f g)
         )
         theorem em (p Prop) : (Or p (Not p))
