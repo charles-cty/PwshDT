@@ -51,14 +51,9 @@ function Read-Abstraction($kind, $binders, $body, $names) {
         } else { throw 'Expected a typed binder (name type)' }
         Assert-Name $name
         $locals[$name] = New-Node Var $name
-        New-Node $kind $locals[$name] @($type, $null)
+        @{ Variable = $locals[$name]; Domain = $type }
     })
-    $term = Read-Expression $body $locals
-    for ($i = $binders.Length - 1; $i -ge 0; $i--) {
-        $nodes[$i].Kids[1] = $term
-        $term = $nodes[$i]
-    }
-    $term
+    New-Abstraction $kind $nodes (Read-Expression $body $locals)
 }
 
 function Read-Proof($block, $names) {
@@ -168,17 +163,15 @@ function Add-Family($names, $name, $binders, $annotation, $block) {
     $family = New-Family $name $signature $binders.Length
     $names.Add($name, $family)
     $locals = $names.Clone()
-    $params = @((Get-Telescope $family.Type).Binders | Select-Object -First $binders.Length)
-    foreach ($param in $params) { $locals[$param.Data.Data] = $param.Data }
+    foreach ($param in $family.Info.Parameters) {
+        $locals[$param.Variable.Data] = $param.Variable
+    }
     $ctors = @()
     foreach ($line in @(Read-Commands $block)) {
         Assert-Name $line[0]
         if ($line.Length -lt 3 -or $line[-2] -cne ':') { throw 'Expected constructor result type' }
         $fields = @($line | Select-Object -Skip 1 -First ($line.Length - 3))
         $type = Read-Abstraction Pi $fields $line[-1] $locals
-        for ($i = $binders.Length - 1; $i -ge 0; $i--) {
-            $type = New-Node Pi $params[$i].Data @($params[$i].Kids[0], $type)
-        }
         $ctor = New-Constructor $family $line[0] $type $ctors.Length
         $names.Add($line[0], $ctor)
         $ctors += $ctor

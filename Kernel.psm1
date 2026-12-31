@@ -6,7 +6,10 @@ $ErrorActionPreference = 'Stop'
 function Get-Head($term) {
     while ($true) {
         switch ($term.Kind) {
-            Meta { if (!$term.Value) { return $term }; $term = $term.Value }
+            Meta {
+                if (!$term.Value) { return $term }
+                $term = $term.Value
+            }
             Def  { $term = $term.Value }
             Let  { $term = $term.Open($term.Kids[0]) }
             App {
@@ -196,17 +199,6 @@ function Get-Checked($term, $expected = $null, [switch] $Generalize) {
     @{ Term = $core; Type = $type; Implicit = $implicit }
 }
 
-# Peel a telescope of dependent arguments. The tail and every later
-# domain still refer to the variables of the earlier binders.
-function Get-Telescope($type) {
-    $binders = @()
-    while ($type.Kind -eq 'Pi') {
-        $binders += $type
-        $type = $type.Kids[1]
-    }
-    @{ Binders = $binders; Tail = $type }
-}
-
 function New-Family($name, $signature, $offset) {
     $checked = Get-Checked $signature
     $tel = Get-Telescope $checked.Term
@@ -214,7 +206,7 @@ function New-Family($name, $signature, $offset) {
     $family = New-Node Family $name
     $family.Type = $checked.Term
     $family.Info = @{
-        Offset = $offset
+        Parameters = @($tel.Binders | Select-Object -First $offset)
         Arity = $tel.Binders.Length
         Sort = $tel.Tail.Data
         Constructors = $null
@@ -236,17 +228,19 @@ function Assert-FamilyUse($family, $params, $type) {
 }
 
 function New-Constructor($family, $name, $signature, $tag) {
-    $checked = Get-Checked $signature
+    # Use the checked family parameters for every constructor.
+    $type = New-Abstraction Pi $family.Info.Parameters $signature
+    $checked = Get-Checked $type
     $tel = Get-Telescope $checked.Term
     $scope = @{}
     $params = @()
     $recursive = @()
-    $offset = $family.Info.Offset
+    $offset = $family.Info.Parameters.Length
     foreach ($binder in $tel.Binders) {
-        $field = $binder.Kids[0]
+        $field = $binder.Domain
         $level = Get-Sort $field $scope
         if ($params.Length -lt $offset) {
-            $params += $binder.Data
+            $params += $binder.Variable
         } else {
             if ($family.Info.Sort -and $level -gt $family.Info.Sort) {
                 throw "Constructor field $field exceeds the universe of $family"
@@ -258,7 +252,7 @@ function New-Constructor($family, $name, $signature, $tag) {
                 $recursive += $scope.Count - $offset
             }
         }
-        $scope = Add-Local $scope $binder.Data $field
+        $scope = Add-Local $scope $binder.Variable $field
     }
     Assert-FamilyUse $family $params $tel.Tail
     $ctor = New-Node Ctor $name
@@ -268,6 +262,7 @@ function New-Constructor($family, $name, $signature, $tag) {
 }
 
 function Get-Specialization($type, $arguments) {
+    if (!$arguments.Length) { $type = $type.Copy(@{}, $false) }
     foreach ($argument in $arguments) { $type = $type.Open($argument) }
     Get-Telescope $type
 }
@@ -282,20 +277,17 @@ function Get-MotiveResult($motive, $offset, $type, $value) {
 function Get-BranchType($ctor, $params, $motive, $fold) {
     $tel = Get-Specialization $ctor.Type $params
     $fields = $tel.Binders
-    $arguments = @(foreach ($field in $fields) { $field.Data })
+    $arguments = @(foreach ($field in $fields) { $field.Variable })
     $value = New-Application $ctor ($params + $arguments)
     $result = Get-MotiveResult $motive $params.Length $tel.Tail $value
     if ($fold) {
         foreach ($i in $ctor.Info.Recursive) {
             $field = $fields[$i]
-            $ih = Get-MotiveResult $motive $params.Length $field.Kids[0] $field.Data
-            $fields += New-Node Pi (New-Node Var ih) @($ih, $result)
+            $ih = Get-MotiveResult $motive $params.Length $field.Domain $field.Variable
+            $fields += @{ Variable = New-Node Var ih; Domain = $ih }
         }
     }
-    for ($i = $fields.Length - 1; $i -ge 0; $i--) {
-        $result = New-Node Pi $fields[$i].Data @($fields[$i].Kids[0], $result)
-    }
-    $result
+    New-Abstraction Pi $fields $result
 }
 
 function Get-CaseType($term, $scope, $expected) {
@@ -310,38 +302,38 @@ function Get-CaseType($term, $scope, $expected) {
     $ctors = $info.Constructors
     $term.Data.Constructors = $ctors
     if ($parts.Length -ne 2 + $ctors.Length) { throw "Incomplete branches for $family" }
-    $params = @($app.Arguments | Select-Object -First $info.Offset)
+    $params = @($app.Arguments | Select-Object -First $info.Parameters.Length)
     $indices = (Get-Specialization $family.Type $params).Binders
-    $variables = @(foreach ($index in $indices) { $index.Data })
+    $variables = @(foreach ($index in $indices) { $index.Variable })
     $major = New-Application $family ($params + $variables)
-    $domains = @(foreach ($index in $indices) { $index.Kids[0] }) + $major
+    $binders = $indices + @{ Variable = New-Node Var major; Domain = $major }
 
     if ($term.Data.Constant) {
         if ($parts[1].Kind -eq 'Meta') {
             if (!$expected) { throw 'Supply a result type for this match' }
             $parts[1] = $expected
         }
-        for ($i = $domains.Length - 1; $i -ge 0; $i--) {
-            $parts[1] = New-Node Lam (New-Node Var _) @((New-Node Meta 0), $parts[1])
-        }
+        $parts[1] = New-Abstraction Lam $binders $parts[1]
         $term.Data.Constant = $false
     }
     $locals = $scope
     $body = $parts[1]
     $map = @{}
-    foreach ($domain in $domains) {
+    foreach ($binder in $binders) {
         if ($body.Kind -ne 'Lam') { throw 'Wrong number of motive arguments' }
-        $domain = $domain.Copy($map, $false)
+        $domain = $binder.Domain.Copy($map, $false)
         if ($body.Kids[0].Kind -eq 'Meta') { $body.Kids[0] = $domain }
         $null = Get-Sort $body.Kids[0] $locals
         Assert-Equal $body.Kids[0] $domain
         $locals = Add-Local $locals $body.Data $domain
-        if ($map.Count -lt $indices.Length) { $map[$variables[$map.Count]] = $body.Data }
+        $map[$binder.Variable] = $body.Data
         $body = $body.Kids[1]
     }
     $level = Get-Sort $body $locals
+    # A proof can compute data only for an empty proposition or one
+    # with a single constructor and no fields, such as equality.
     if (!$info.Sort -and $level -and $ctors.Length) {
-        if ($ctors.Length -gt 1 -or $ctors[0].Info.Arity -gt $info.Offset) {
+        if ($ctors.Length -gt 1 -or $ctors[0].Info.Arity -gt $params.Length) {
             throw 'Cannot eliminate this proposition into data'
         }
     }
@@ -351,5 +343,5 @@ function Get-CaseType($term, $scope, $expected) {
         $goal = Get-BranchType $ctor $params $parts[1] ($term.Kind -eq 'Fold')
         $null = Get-TermType $parts[2 + $i] $scope $goal
     }
-    Get-MotiveResult $parts[1] $info.Offset $type $parts[0]
+    Get-MotiveResult $parts[1] $params.Length $type $parts[0]
 }

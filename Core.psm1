@@ -92,3 +92,21 @@ function Get-Spine($term) {
     }
     @{ Head = $term; Arguments = $arguments.ToArray() }
 }
+
+# A telescope is a list of binders. Each domain can use earlier variables.
+function New-Abstraction($kind, $binders, $body) {
+    for ($i = $binders.Length - 1; $i -ge 0; $i--) {
+        $binder = $binders[$i]
+        $body = New-Node $kind $binder.Variable @($binder.Domain, $body)
+    }
+    $body
+}
+
+function Get-Telescope($type) {
+    $binders = @()
+    while ($type.Kind -eq 'Pi') {
+        $binders += @{ Variable = $type.Data; Domain = $type.Kids[0] }
+        $type = $type.Kids[1]
+    }
+    @{ Binders = $binders; Tail = $type }
+}

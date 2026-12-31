@@ -1,7 +1,6 @@
 using namespace System.Reflection
 using namespace System.Reflection.Emit
 using module ./Core.psm1
-using module ./Kernel.psm1
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
@@ -53,12 +52,11 @@ class Emitter {
             $binders = (Get-Telescope $term.Type).Binders
             $body = New-Node Sort 0
             if ($term.Kind -eq 'Ctor') {
-                $fields = @(foreach ($b in ($binders | Select-Object -Skip $term.Info.Offset)) { $b.Data })
+                $stored = $binders | Select-Object -Skip $term.Info.Offset
+                $fields = @(foreach ($binder in $stored) { $binder.Variable })
                 $body = New-Node Pack $term $fields
             }
-            for ($i = $binders.Length - 1; $i -ge 0; $i--) {
-                $body = New-Node Lam $binders[$i].Data @($binders[$i].Kids[0], $body)
-            }
+            $body = New-Abstraction Lam $binders $body
         }
         $this.Emit($il, $body, @())
         $il.Emit([OpCodes]::Ret)

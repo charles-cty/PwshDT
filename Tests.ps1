@@ -25,10 +25,19 @@ $results = Invoke-DT {
     let arithmetic : (Eq Nat three (S (S (S Z)))) = { rfl }
     let pred (x Nat) = (match x Nat { Z => Z; S n => n })
 
-    # Transport a value by matching on a proof of equality.
-    let cast (x Nat) (y Nat) (e (Eq Nat x y)) (P (arr Nat Type)) (v (P x)) : (P y) = (match e (returns z p => (P z)) {
-        Refl => v
+    # Prove add n Z = n by induction. The step lifts equality through S.
+    let lift (x Nat) (y Nat) (e (Eq Nat x y)) : (Eq Nat (S x) (S y)) = (
+        match e (returns z p => (Eq Nat (S x) (S z))) { Refl => (Refl Nat (S x)) }
+    )
+    let addZero (n Nat) : (Eq Nat (add n Z) n) = (fold n (returns k => (Eq Nat (add k Z) k)) {
+        Z => (Refl Nat Z)
+        S k ih => (lift (add k Z) k ih)
     })
+
+    # Transport a value by matching on a proof of equality.
+    let cast (x Nat) (y Nat) (e (Eq Nat x y)) (P (arr Nat Type)) (v (P x)) : (P y) = (
+        match e (returns z p => (P z)) { Refl => v }
+    )
 
     type Vec (A Type) : (arr Nat Type) = {
         Nil : (Vec A Z)
@@ -58,6 +67,7 @@ $results = Invoke-DT {
     check (Type 2)
     check (pi (P Prop) (arr P P))
     check (id _ ys)
+    run (addZero two)
     run (identity three)
     run (identity ys)
     run (compose identity inc Z)
@@ -69,7 +79,7 @@ $results = Invoke-DT {
 
 $expected = @(
     'Type', '(Type 1)', '(Type 3)', 'Prop', '((Vec Nat) one)'
-    '(S (S (S Z)))', '(Cons Z (S (S Z)) Nil)', '(S Z)', '(S (S (S Z)))'
+    'Refl', '(S (S (S Z)))', '(Cons Z (S (S Z)) Nil)', '(S Z)', '(S (S (S Z)))'
     '(S (S (S (S Z))))', '(S Z)', '(S Z)'
 )
 if ($results.Count -ne $expected.Count) { throw "Unexpected output count $($results.Count)" }
