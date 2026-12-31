@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Kernel.ps1"
 . "$PSScriptRoot/Inductive.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
+. "$PSScriptRoot/Patterns.ps1"
 . "$PSScriptRoot/Logic.ps1"
 . "$PSScriptRoot/Verdict.ps1"
 
@@ -113,13 +114,25 @@ function Read-Proof($block, $names) {
 }
 
 function Read-Case($words, $names) {
-    $major = Read-Expression $words[1] $names
+    $columns = if ($words[1] -is [ArrayLiteralAst]) { $words[1].Elements } else { ,@($words[1]) }
+    $values = @(foreach ($column in $columns) { Read-Expression $column $names })
+    # Name computed columns once. Distinct slots also allow matching x,x.
+    $bindings = @()
+    for ($i = 1; $i -lt $values.Length; $i++) {
+        if ($values[$i].Kind -eq 'Var' -and [array]::IndexOf($values, $values[$i]) -eq $i) { continue }
+        $var = New-Node Var column
+        $bindings += @{ Variable = $var; Domain = $values[$i] }
+        $values[$i] = $var
+    }
     $motive = New-Node Hole $null
     $info = @{
         Constant = $true
         Induct = $words[0].Extent.Text -ceq 'fold'
         Refine = $words[0].Extent.Text -ceq 'refine'
         Motives = $null
+        Rows = $null
+        Rec = $null
+        Root = $true
         Arms = [hashtable]::new([StringComparer]::Ordinal)
     }
     if ($words.Count -eq 4) {
@@ -137,12 +150,17 @@ function Read-Case($words, $names) {
             }
         } else { $motive = Read-Expression $result $names }
     } elseif ($words.Count -ne 3) { throw 'Expected a value, optional result type and branches' }
-    foreach ($arm in @(Read-Commands $words[-1].ScriptBlock)) {
-        $name = $arm[0].Extent.Text
-        if ($info.Arms.ContainsKey($name)) { throw "Expected branch $name only once" }
-        $info.Arms.Add($name, (Read-Clause Lam $arm $names))
+    $arms = @(Read-Commands $words[-1].ScriptBlock)
+    if (!$info.Induct) { $info.Rows = @(Read-Rows $arms $values $names) }
+    elseif ($values.Length -gt 1) { throw 'A fold takes one value' }
+    else {
+        foreach ($arm in $arms) {
+            $name = $arm[0].Extent.Text
+            if ($info.Arms.ContainsKey($name)) { throw "Expected branch $name only once" }
+            $info.Arms.Add($name, (Read-Clause Lam $arm $names))
+        }
     }
-    New-Node Case $info @($major, $motive)
+    New-Abstraction Let $bindings (New-Node Case $info @($values[0], $motive))
 }
 
 # Constructors, branches and lambdas share a name, binders and a final expression.
@@ -204,15 +222,22 @@ function Read-Call($command, $names) {
         }
         fn { return Read-Clause Lam $words $names -Minimum 1 }
         let {
-            if ($words.Count -ne 6 -or $words[2].Extent.Text -cne '=' -or $words[4].Extent.Text -cne 'in') {
-                throw 'Expected let name = value in body'
+            $rec = $words[1].Extent.Text -ceq 'rec'
+            $start = 1 + [int]$rec
+            if ($words.Count -lt $start + 5 -or $words[-4].Extent.Text -cne '=' -or $words[-2].Extent.Text -cne 'in') {
+                throw 'Expected let name args = value in body'
             }
-            $name = $words[1].Extent.Text
+            $name = $words[$start].Extent.Text
             Assert-Name $name
-            $value = Read-Expression $words[3] $names
+            $locals = $names.Clone()
+            $argsAt = @($words | Select-Object -Skip ($start + 1) -SkipLast 4)
+            $params = @(Read-Binders Lam $argsAt $locals)
+            $rhs = Read-Expression $words[-3] $locals
+            if ($rec) { Set-Recursion $rhs $name $params 0 }
+            $value = New-Abstraction Lam $params $rhs
             $locals = $names.Clone()
             $var = $locals[$name] = New-Node Var $name
-            $body = Read-Expression $words[5] $locals
+            $body = Read-Expression $words[-1] $locals
             return New-Node Let $var @($value, $body)
         }
         { $_ -cin 'fold', 'match','refine' } { return Read-Case $words $names }
@@ -401,6 +426,8 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
             $line = $line[1..($line.Count - 1)]
             $command = $line[0].Extent.Text
         }
+        $recursive = $command -ceq 'let' -and $line[1].Extent.Text -ceq 'rec'
+        if ($recursive) { $line = $line[1..($line.Count - 1)] }
         $name = $line[1].Extent.Text
         Assert-Name $name
         $primitive = $mode -eq 'Library' -and $command -ceq 'primitive'
@@ -429,12 +456,14 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         $locals = $names.Clone()
         $header = @{ Omitted = 0 }
         $params = @(Read-Binders ($annotated ? 'Pi' : 'Lam') $binders $locals $header)
+        $rhs = Read-Expression $line[-1] $locals
+        if ($recursive) { Set-Recursion $rhs $name $params $header.Omitted }
         $goal = if ($annotated) {
             $signature = New-Abstraction Pi $params (Read-Expression $line[-3] $locals)
             foreach ($param in $params) { $param.Domain = New-Node Hole $null }
             (Expand-Core $signature -AsType).Term
         }
-        $body = New-Abstraction Lam $params (Read-Expression $line[-1] $locals)
+        $body = New-Abstraction Lam $params $rhs
         $candidate = Expand-Core $body $goal -Generalize
         $levels = @(Get-DeclaredLevels @($candidate.Term, $goal)) + $candidate.Levels
         $symbol = [Symbol]::new($name, $levels)

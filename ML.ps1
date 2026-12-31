@@ -29,3 +29,29 @@ Assert-Rejected 'Type mismatch' {
     let bad f = (let g = (fn x => (f x)) in (let a = (g Z) in (g T)))
 }
 Assert-Rejected 'Unsolved hole' { let ignore (implicit A Type) (x Type) = x; check (ignore Prop) }
+
+# Rows are tried in source order. The first matched parameter decreases.
+$values = Invoke-DT {
+    type N : Type = { Z : N; S (n N) : N }
+    let pred2 (x N) = (match x { S (S k) => k; _ => Z })
+    let rec min (x N) (y N) : N = (match x,y {
+        case (S a) (S b) => (S (min a b))
+        case _ _ => Z
+    })
+    let rec plus (a N) (n N) : N = (match n { Z => a; S k => (plus (S a) k) })
+    run (pred2 1)
+    run (pred2 4)
+    run (min 3 1)
+    run (plus 1 2)
+    run (let rec copy (x N) = (match x { Z => Z; S k => (S (copy k)) }) in (copy 1))
+    run (let f x = x in (f Z))
+}
+if (($values -join ' ') -cne 'Z (S (S Z)) (S Z) (S (S (S Z))) (S Z) Z') { throw "Wrong match $values" }
+Assert-Rejected 'must decrease' {
+    type N : Type = { Z : N; S (n N) : N }
+    let rec loop (x N) : N = (match x { Z => Z; S k => (loop x) })
+}
+Assert-Rejected 'Incomplete branches' {
+    type N : Type = { Z : N; S (n N) : N }
+    let f (x N) : N = (match x { Z => Z; S (S k) => k })
+}

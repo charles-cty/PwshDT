@@ -146,11 +146,13 @@ function New-MissingBranch($ctor, $target, $scope) {
 
 function Expand-Case($term, $scope, $goal) {
     $major = Expand-Term $term.Kids[0] $scope
-    $surface = $term.Data
+    $surface = $term.Data.Clone()
+    $surface.Arms = $surface.Arms.Clone()
     $plan = Get-Elimination $major.Type
     $family = $plan.Family
     $rule = [Recursor]@{ Family = $family.Data; Induct = $surface.Induct }
     $plan = Get-Plan $plan $rule
+    if ($null -ne $surface.Rows) { Get-PatternArms $surface $term.Kids[0] $plan }
     $absurd = [object]::new()
     $missing = $plan.Branches.Length -gt $surface.Arms.Count
     $refine = ($missing -or $surface.Refine) -and $surface.Constant -and !$rule.Induct
@@ -162,7 +164,11 @@ function Expand-Case($term, $scope, $goal) {
     $body = $term.Kids[1]
     if ($surface.Constant) {
         $result = if ($body.Kind -eq 'Hole') { $goal } else { (Expand-Term $body $scope).Term }
-        if (!$result) { throw 'Supply a result type for this match' }
+        if (!$result) { $result = New-Hole @($scope.Keys) $true }
+        if ($surface.Rec) {
+            $vary = @(foreach ($arg in $surface.Rec.Vary) { @{ Variable = $arg; Domain = $scope[$arg] } })
+            $result = (New-Abstraction Pi $vary $result).Copy(@{}, $false)
+        }
         if ($refine) { $result = Get-RefinedGoal $plan $result $major.Term $scope }
     }
     $motives = @(foreach ($case in $plan.Cases) {
@@ -180,8 +186,17 @@ function Expand-Case($term, $scope, $goal) {
         if ($arm) { (Expand-Term $arm $scope $target).Term }
         else { New-MissingBranch $ctor $target $scope }
     })
+    if ($surface.Root) {
+        foreach ($row in $surface.Rows) {
+            if (!$row.Source.Used) { throw "Expected branch $($row.Source.Tag) only once" }
+        }
+    }
     $core = New-Node Elim $rule (@($major.Term) + $motives + $branches)
     $result = Get-MotiveResult $motives[0] $plan.Params.Length $plan.Type $major.Term
+    if ($surface.Rec) {
+        $core = New-Application $core $surface.Rec.Vary
+        foreach ($arg in $surface.Rec.Vary) { $result = (Get-Head $result).Open($arg) }
+    }
     @{ Term = $core; Type = $result }
 }
 
@@ -189,6 +204,9 @@ function Expand-Term($term, $scope, $goal = $null) {
     if ($sites[$term]) { $site.Current = $sites[$term] }
     if ($term.Kind -in 'App','Poly') {
         $call = Get-Spine $term
+        if ($call.Head.Kind -eq 'Self') {
+            return Expand-Term (Expand-RecursiveCall $call) $scope $goal
+        }
         if ($call.Head.Kind -eq 'Poly') {
             $ref = Select-Instance $call.Head $call.Arguments $scope $goal
             $term = New-Application $ref $call.Arguments
