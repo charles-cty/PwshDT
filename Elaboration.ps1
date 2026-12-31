@@ -98,13 +98,20 @@ function Expand-Case($term, $scope, $goal) {
 
 function Expand-Term($term, $scope, $goal = $null) {
     if ($sites[$term]) { $site.Current = $sites[$term] }
+    if ($term.Kind -in 'App','Poly') {
+        $call = Get-Spine $term
+        if ($call.Head.Kind -eq 'Poly') {
+            $ref = Select-Instance $call.Head $call.Arguments $scope
+            $term = New-Application $ref $call.Arguments
+        }
+    }
     $parts = $term.Kids
     $core = $term
     $actual = switch ($term.Kind) {
         Auto {
             $ref = New-Node Const $term.Data
             $fn = $world[$term.Data].Type
-            $holes = foreach ($i in 1..$templates[$term.Data].Implicit) {
+            $holes = foreach ($i in 1..$templates[$term.Data]) {
                 $hole = New-Hole @($scope.Keys) $true
                 $fn = $fn.Open($hole)
                 $hole
@@ -181,44 +188,41 @@ function Get-TypeHoles($term) {
     foreach ($part in $term.Kids) { Get-TypeHoles $part }
 }
 
-# Generalized lets default to Type. For a use at Prop or a higher sort
-# derive a separate explicit declaration and check it before admission.
-function Get-Instance($use, $outer, $map) {
-    $locals = $outer.Clone()
-    foreach ($var in $use.Scope.Keys) { $locals[$var] = $use.Scope[$var].Copy($map, $true) }
-    $levels = @(foreach ($hole in $use.Holes) { Get-Sort ($hole.Copy($map, $true)) $locals })
-    if (!($levels -ne 1).Count) { return $use.Ref }
-    foreach ($sym in $world.Keys) {
-        if ($sym.Name -ceq $use.Ref.Data.Name -and [Linq.Enumerable]::SequenceEqual[long](
-            $sym.Levels, [long[]]$levels)) { return New-Node Const $sym }
-    }
-    # Re-elaborate the source so that nested calls also select the right
-    # instance. Only the checked specialization enters the environment.
-    $instance = Expand-Core $templates[$use.Ref.Data].Body -Generalize -Levels $levels
-    $sym = [Symbol]::new($use.Ref.Data.Name, $levels)
-    Add-Definition $sym $instance.Term
+function Get-DeclaredLevels($term, $goal = $null) {
+    $free = @(Get-FreeLevels $term)
+    if ($goal) { $free += @(Get-FreeLevels $goal) }
+    foreach ($param in $universes.Values) { if ($param -in $free) { $param } }
 }
 
 # Return a candidate only. The kernel derives its type from the sealed term.
-function Expand-Core($term, $expected = $null, $scope = @{}, $Levels = @(),
+function Expand-Core($term, $expected = $null, $scope = @{},
                      [switch] $Generalize, [switch] $AsType) {
     $uses = [Collections.Generic.List[object]]::new()
     $expanded = Expand-Term $term $scope $expected
     if ($AsType) { $null = Get-SortLevel $expanded.Type }
     $body = $expanded.Term
     $outer = @{}
+    $levels = @()
     if ($Generalize -and !$expected) {
         foreach ($cell in @(Get-TypeHoles ($expanded.Type.Copy(@{}, $false)))) {
             if ($cell.Solution) { continue }
             $var = New-Node Var "T$($outer.Count + 1)"
             # Wrapping a lambda prepends it, reversing the discovery order.
-            $level = if ($Levels.Length) { $Levels[-1 - $outer.Count] } else { 1L }
+            $level = New-Level param "u$($outer.Count + 1)"
+            $levels = @($level) + $levels
             $outer[$var] = New-Node Sort $level
             $cell.Solution = $var
             $body = New-Node Lam $var @($outer[$var], $body)
         }
     }
     $map = @{}
-    foreach ($use in $uses) { $map[$use.Ref] = Get-Instance $use $outer $map }
-    @{ Term = $body.Copy($map, $true); Implicit = $outer.Count }
+    foreach ($use in $uses) {
+        $locals = $outer.Clone()
+        foreach ($var in $use.Scope.Keys) { $locals[$var] = $use.Scope[$var].Copy($map, $true) }
+        $n = $use.Ref.Data.Levels.Length - $use.Holes.Length
+        $argsAt = @($use.Ref.Data.Levels | Select-Object -First $n)
+        foreach ($hole in $use.Holes) { $argsAt += Get-Sort ($hole.Copy($map, $true)) $locals }
+        $map[$use.Ref] = Get-Instance $use.Ref.Data $argsAt
+    }
+    @{ Term = $body.Copy($map, $true); Implicit = $outer.Count; Levels = $levels }
 }

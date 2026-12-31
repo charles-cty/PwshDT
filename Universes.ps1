@@ -1,0 +1,185 @@
+# Concrete sorts stay integers. A parameter is rigid, even when two
+# declarations use the same spelling for it.
+function New-Level($op, $a, $b = $null) {
+    if ($op -eq 'succ' -and $a -isnot [Level]) {
+        if ($a -ge [long]::MaxValue) { throw 'Universe overflow' }
+        return 1L + $a
+    }
+    if ($op -in 'max','imax') {
+        if (!$b) { return $op -eq 'max' ? $a : 0L }
+        if (!$a -or $a -eq $b) { return $b }
+        if ($b -isnot [Level] -or $b.Op -eq 'succ') { $op = 'max' }
+        if ($a -isnot [Level] -and $b -isnot [Level]) { return [Math]::Max([long]$a,[long]$b) }
+    }
+    $conditional = $op -eq 'imax' -or ($a -is [Level] -and $a.Conditional) -or ($b -is [Level] -and $b.Conditional)
+    [Level]@{ Op = $op; Left = $a; Right = $b; Conditional = $conditional }
+}
+
+function Resolve-Level($level, $map) {
+    if ($level -isnot [Level]) { return $level }
+    if ($level.Op -eq 'param') { return $map[$level] ?? $level }
+    New-Level $level.Op (Resolve-Level $level.Left $map) (Resolve-Level $level.Right $map)
+}
+
+function Get-Parameters($level) {
+    if ($level -isnot [Level]) { return }
+    if ($level.Op -eq 'param') { return $level }
+    Get-Parameters $level.Left
+    Get-Parameters $level.Right
+}
+
+# Once the zero tests of imax are known, a level is the maximum of
+# a constant and terms u + k. Compare the minimum and every slope.
+function Get-Bounds($level, $positive, [long] $offset = 0) {
+    if ($level -isnot [Level]) { return @{ Min = [decimal]$level + $offset } }
+    if ($level.Op -eq 'param') {
+        if ($positive[$level] -eq $false) { return @{ Min = $offset } }
+        $n = $offset + [int]$positive[$level]
+        return @{ Min = $n; ($level) = $n }
+    }
+    if ($level.Op -eq 'succ') { return Get-Bounds $level.Left $positive ($offset + 1) }
+    $bounds = Get-Bounds $level.Right $positive $offset
+    if ($level.Op -eq 'imax' -and $bounds.Min -eq $offset) { return $bounds }
+    $left = Get-Bounds $level.Left $positive $offset
+    foreach ($key in $left.Keys) {
+        if ($left[$key] -gt $bounds[$key]) { $bounds[$key] = $left[$key] }
+    }
+    $bounds
+}
+
+function Test-Bound($a, $b, $positive = @{}) {
+    if ($a -isnot [Level] -and $b -isnot [Level]) { return $a -le $b }
+    foreach ($expr in $a,$b) {
+        if ($expr -isnot [Level] -or !$expr.Conditional) { continue }
+        foreach ($param in (Get-Parameters $expr)) {
+            if (!$positive.ContainsKey($param)) {
+                return (Test-Bound $a $b ($positive + @{ ($param) = $false })) -and
+                       (Test-Bound $a $b ($positive + @{ ($param) = $true }))
+            }
+        }
+    }
+    $left = Get-Bounds $a $positive
+    $right = Get-Bounds $b $positive
+    foreach ($key in $left.Keys) {
+        if ($left[$key] -gt $right[$key]) { return $false }
+    }
+    $true
+}
+
+function Test-Level($a, $b) {
+    ($a -eq $b) -or ((Test-Bound $a $b) -and (Test-Bound $b $a))
+}
+
+function Read-Level($node) {
+    if ($node -is [ParenExpressionAst]) {
+        $words = Read-Words $node.Pipeline
+        $op = $words[0].Extent.Text
+        if ($op -ceq 'succ' -and $words.Count -eq 2) { return New-Level succ (Read-Level $words[1]) }
+        if ($op -cin 'max','imax' -and $words.Count -eq 3) {
+            return New-Level $op (Read-Level $words[1]) (Read-Level $words[2])
+        }
+    } elseif ($node -is [ConstantExpressionAst] -and $node.Value -is [int] -and $node.Value -ge 0) {
+        return [long]$node.Value
+    } elseif ($universes[$node.Extent.Text]) { return $universes[$node.Extent.Text] }
+    throw "Invalid universe $node"
+}
+
+function Get-FreeLevels($term) {
+    if ($term.Kind -eq 'Sort') { Get-Parameters $term.Data }
+    if ($term.Kind -eq 'Const') {
+        foreach ($level in $term.Data.Levels) { Get-Parameters $level }
+    }
+    foreach ($part in $term.Kids) { Get-FreeLevels $part }
+}
+
+# Substitute into checked Core, including references to earlier instances.
+# Keep the original binders. Only the universe namespace changes.
+function Set-Levels($term, $map) {
+    switch ($term.Kind) {
+        Var { return $term }
+        Sort { return New-Node Sort (Resolve-Level $term.Data $map) }
+        Const {
+            if ($map[$term.Data]) { return $map[$term.Data] }
+            if (!$term.Data.Levels.Length) { return $term }
+            $argsAt = @(foreach ($u in $term.Data.Levels) { Resolve-Level $u $map })
+            return Get-Instance $term.Data.Origin $argsAt
+        }
+    }
+    $data = $term.Data
+    if ($term.Kind -eq 'Elim') {
+        $family = Set-Levels (New-Node Const $data.Family) $map
+        $data = [Recursor]@{ Family = $family.Data; Induct = $data.Induct }
+    }
+    $kids = foreach ($kid in $term.Kids) { Set-Levels $kid $map }
+    New-Node $term.Kind $data $kids
+}
+
+function Get-Instance($symbol, $levels) {
+    if ($levels.Length -ne $symbol.Levels.Length) { throw "Wrong universe arity for $symbol" }
+    foreach ($key in $world.Keys) {
+        if ($key.Origin -ne $symbol) { continue }
+        $i = 0
+        while ($i -lt $levels.Length -and (Test-Level $key.Levels[$i] $levels[$i])) { $i++ }
+        if ($i -eq $levels.Length) { return New-Node Const $key }
+    }
+    $map = @{}
+    for ($i = 0; $i -lt $levels.Length; $i++) { $map[$symbol.Levels[$i]] = $levels[$i] }
+    $decl = $world[$symbol]
+    if ($decl.Kind -eq 'Def') {
+        $key = [Symbol]::new($symbol.Name, $levels)
+        $key.Origin = $symbol
+        return Add-Definition $key (Set-Levels $decl.Body $map) (Set-Levels $decl.Type $map)
+    }
+    if ($decl.Kind -eq 'Ctor') {
+        $family = Get-Instance $decl.Parent $levels
+        return $world[$family.Data].Constructors[$decl.Tag].Ref
+    }
+    if ($null -eq $decl.Constructors) { throw 'Nonuniform recursive universe' }
+    $type = Set-Levels $decl.Type $map
+    $family = New-Family $symbol.Name $type $decl.Parameters.Length
+    $family.Data.Origin = $symbol
+    $family.Data.Levels = $levels
+    $map[$symbol] = $family
+    $entries = @(foreach ($ctor in $decl.Constructors) {
+        $body = $ctor.Type
+        foreach ($p in $decl.Parameters) { $body = $body.Kids[1] }
+        @{ Name = $ctor.Ref.Data.Name; Type = Set-Levels $body $map }
+    })
+    Complete-Family $family $entries
+    foreach ($ctor in $world[$family.Data].Constructors) {
+        $ctor.Ref.Data.Origin = $decl.Constructors[$ctor.Tag].Ref.Data
+    }
+    $family
+}
+
+# Infer levels from arguments whose expected type is Sort u or Type u.
+# A compound constraint can be verified once the other arguments fix
+# its variables. The explicit (at f u ...) form resolves ambiguous uses.
+function Select-Instance($head, $arguments, $scope) {
+    $symbol = $head.Data
+    $type = $world[$symbol].Type
+    $map = @{}
+    foreach ($arg in $arguments) {
+        if ($type.Kind -ne 'Pi') { break }
+        $domain = $type.Kids[0]
+        $type = $type.Kids[1]
+        if ($domain.Kind -ne 'Sort' -or $arg.Kind -eq 'Hole') { continue }
+        $target = $domain.Data
+        if ($target -isnot [Level]) { continue }
+        $level = Get-SortLevel (Expand-Term $arg $scope).Type
+        while ($target -is [Level] -and $target.Op -eq 'succ') {
+            if ($level -is [Level] -and $level.Op -eq 'succ') { $level = $level.Left }
+            elseif ($level -isnot [Level] -and $level) { $level-- }
+            else { break }
+            $target = $target.Left
+        }
+        if ($target -is [Level] -and $target.Op -eq 'param') {
+            if ($map.ContainsKey($target) -and !(Test-Level $level $map[$target])) {
+                throw "Conflicting universe constraints for $symbol"
+            }
+            $map[$target] = $level
+        }
+    }
+    $levels = @(foreach ($param in $symbol.Levels) { $map[$param] ?? $param })
+    Get-Instance $symbol $levels
+}

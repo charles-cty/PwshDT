@@ -4,13 +4,28 @@ $ErrorActionPreference = 'Stop'
 
 # A constant identifies one checked instance. Declarations live in the
 # program's environment. Names are for display and source lookup only.
+class Level {
+    [string] $Op
+    [bool] $Conditional
+    [object] $Left
+    [object] $Right
+
+    [string] ToString() {
+        if ($this.Op -eq 'param') { return $this.Left }
+        if ($this.Op -eq 'succ') { return "(succ $($this.Left))" }
+        return "($($this.Op) $($this.Left) $($this.Right))"
+    }
+}
+
 class Symbol {
     [string] $Name
-    [long[]] $Levels
+    [object[]] $Levels
+    [Symbol] $Origin
 
     Symbol($name, $levels) {
         $this.Name = $name
         $this.Levels = $levels
+        $this.Origin = $this
     }
 
     [string] ToString() { return $this.Name }
@@ -102,6 +117,7 @@ class Term {
         }
         switch ($this.Kind) {
             Sort {
+                if ($this.Data -is [Level]) { return "(Sort $($this.Data))" }
                 if (!$this.Data) { return 'Prop' }
                 if ($this.Data -eq 1) { return 'Type' }
                 return "(Type $($this.Data - 1))"

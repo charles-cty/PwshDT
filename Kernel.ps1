@@ -7,13 +7,12 @@ function Add-Local($scope, $var, $type) {
 function Get-SortLevel($type) {
     $head = Get-Head $type
     if ($head.Kind -ne 'Sort') { throw "Expected a type, got an inhabitant of $head" }
-    [long]$head.Data
+    $head.Data
 }
 
-function Get-ProductSort([long] $domain, [long] $range) {
+function Get-ProductSort($domain, $range) {
     # The impredicative product rule applies only when the codomain is a proposition.
-    if ($range) { $range = [Math]::Max($domain, $range) }
-    New-Node Sort $range
+    New-Node Sort (New-Level imax $domain $range)
 }
 
 function Get-Sort($term, $scope) {
@@ -48,8 +47,8 @@ function Get-TermType($term, $scope, $erase = $null) {
             $world[$term.Data].Type
         }
         Sort {
-            if ($term.Data -lt 0 -or $term.Data -ge [long]::MaxValue) { throw 'Invalid sort' }
-            New-Node Sort (1L + $term.Data)
+            if ($term.Data -isnot [Level] -and $term.Data -lt 0) { throw 'Invalid sort' }
+            New-Node Sort (New-Level succ $term.Data)
         }
         { $_ -in 'Lam','Pi' } {
             $domain = Get-Sort $parts[0] $scope
@@ -135,6 +134,9 @@ function New-Family($name, $signature, $offset) {
     $null = Get-Sort $signature @{}
     $tel = Get-Telescope $signature
     if ($tel.Tail.Kind -ne 'Sort') { throw 'An inductive family must end in a sort' }
+    if ($tel.Tail.Data -and !(Test-Bound 1 $tel.Tail.Data)) {
+        throw 'Family sort must be uniformly Prop or positive'
+    }
     $family = New-Node Const ([Symbol]::new($name, @()))
     $params = @($tel.Binders | Select-Object -First $offset)
     $scope = @{}
@@ -182,7 +184,7 @@ function Complete-Family($family, $constructors) {
         foreach ($binder in $tel.Binders) {
             $field = $binder.Domain
             $level = Get-Sort $field $locals
-            if ($info.Sort -and $level -gt $info.Sort) {
+            if ($info.Sort -and !(Test-Bound $level $info.Sort)) {
                 throw "Constructor field $field exceeds the universe of $family"
             }
             # Only a direct recursive field can supply an induction hypothesis.
@@ -208,7 +210,8 @@ function Complete-Family($family, $constructors) {
         Assert-FamilyUse $family $params $tel.Tail
         $ctors += @{
             Kind = 'Ctor'
-            Ref = New-Node Const ([Symbol]::new($entry.Name, @()))
+            Ref = New-Node Const ([Symbol]::new($entry.Name, $family.Data.Levels))
+            Parent = $family.Data
             Type = New-Abstraction Pi $info.Parameters $entry.Type
             Tag = $ctors.Length
             Offset = $params.Length

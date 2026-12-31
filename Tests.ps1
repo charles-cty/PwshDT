@@ -311,4 +311,31 @@ if ($more[-2].Target.Length -ne 1 -or $null -ne $more[-1].Target) { throw 'Unexp
         Assert-Data (Get-Value $entries[$i].Term) $results[$i]
     }
 }
+# A single declaration is checked with rigid levels. Instantiation
+# substitutes in its body and in references to earlier declarations.
+$poly = Invoke-DT {
+    universe u v
+    type N : Type = { Z : N }
+    type P : Prop = { H : P }
+    let id (A (Sort u)) (x A) = x
+    let apply (A (Sort u)) (B (Sort v)) (f (arr A B)) (x A) = (f x)
+    let reorder (A (Sort (max u v))) : (Sort (max v u)) = A
+    let conditional (A (Sort (imax u v))) : (Sort (imax (max v u) v)) = A
+    type Box (A (Type u)) : (Type u) = { Mk (x A) : (Box A) }
+    let unbox (A (Type u)) (b (Box A)) : A = (match b { Mk x => x })
+    check (id P H)
+    check (id (Type 2) (Type 1))
+    check (at id 0)
+    check (Sort (imax u 0))
+    check (unbox Type (Mk Type N))
+    run (apply N N (id N) (unbox N (Mk N Z)))
+}
+if (($poly -join ';') -cne 'P;(Type 2);(pi (A Prop) (pi (x A) A));Type;Type;Z') {
+    throw "Universe polymorphism failed $poly"
+}
+Assert-Rejected 'Type mismatch' { universe u v; let bad (A (Sort u)) : (Sort v) = A }
+Assert-Rejected 'Type mismatch' { universe u v; let bad (A (Sort (imax u v))) : (Sort (max u v)) = A }
+Assert-Rejected 'universe' { universe u; type Bad (A (Type u)) : Type = { C (a A) : (Bad A) } }
+Assert-Rejected 'universe arity' { universe u; let id (A (Sort u)) (x A) = x; check (at id 0 1) }
+Assert-Rejected 'Invalid universe' { check (Sort missing) }
 'All tests passed'

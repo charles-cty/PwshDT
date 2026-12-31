@@ -1,6 +1,7 @@
 using module ./Core.psm1
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/Universes.ps1"
 . "$PSScriptRoot/Evaluation.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 . "$PSScriptRoot/Kernel.ps1"

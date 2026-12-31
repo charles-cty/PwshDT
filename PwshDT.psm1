@@ -5,6 +5,7 @@ using module ./Emit.psm1
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
+. "$PSScriptRoot/Universes.ps1"
 . "$PSScriptRoot/Evaluation.ps1"
 . "$PSScriptRoot/Kernel.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
@@ -28,7 +29,7 @@ function Read-Words($pipeline) {
 
 function Assert-Name($name) {
     if ($name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*\z' -or
-        $name -cin 'Prop','Type','fn','pi','arr','let','match','fold','returns') {
+        $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','fold','returns') {
         throw "Invalid name $name"
     }
 }
@@ -112,7 +113,11 @@ function Read-Name($name, $names, $explicit = $false) {
     }
     $symbol = $names[$name]
     if (!$symbol) { throw "Unknown name $name" }
+    if ($symbol.Kind -ne 'Const') { return $symbol }
     if (!$explicit -and $templates[$symbol.Data]) { return New-Node Auto $symbol.Data }
+    if (!$explicit -and $symbol.Data.Levels.Length -and !$pending[$symbol.Data]) {
+        return New-Node Poly $symbol.Data
+    }
     $symbol
 }
 
@@ -125,12 +130,17 @@ function Read-Call($command, $names) {
     $words = $command.CommandElements
     if ($words.Count -eq 1) { return Read-Expression $words[0] $names }
     switch -CaseSensitive ($command.GetCommandName()) {
-        Type {
-            if ($words.Count -ne 2 -or $words[1] -isnot [ConstantExpressionAst] -or
-                $words[1].Value -isnot [int] -or $words[1].Value -lt 0) {
-                throw 'Expected a nonnegative universe level'
-            }
-            return New-Node Sort (1L + $words[1].Value)
+        { $_ -cin 'Sort','Type' } {
+            if ($words.Count -ne 2) { throw 'Expected one universe level' }
+            $level = Read-Level $words[1]
+            if ($_ -ceq 'Type') { $level = New-Level succ $level }
+            return New-Node Sort $level
+        }
+        at {
+            $ref = Read-Name $words[1].Extent.Text $names $true
+            if ($ref.Kind -ne 'Const') { throw 'Expected a universe-polymorphic constant' }
+            $levels = @(foreach ($node in ($words | Select-Object -Skip 2)) { Read-Level $node })
+            return Get-Instance $ref.Data $levels
         }
         { $_ -cin 'arr','pi' } {
             if ($words.Count -lt 3) { throw "Expected $_ domain range" }
@@ -172,7 +182,7 @@ function Read-Pipeline($pipeline, $names) {
 function New-Literal($name, $fields, $names) {
     if ($fields.Length -eq 1) { return $fields[0] }
     $ctor = Read-Name $name $names
-    if ($ctor.Kind -ne 'Const' -or $world[$ctor.Data].Kind -ne 'Ctor') { throw "Expected constructor $name" }
+    if ($ctor.Kind -notin 'Const','Poly' -or $world[$ctor.Data].Kind -ne 'Ctor') { throw "Expected constructor $name" }
     $params = @(for ($i = 0; $i -lt $world[$ctor.Data].Offset; $i++) { New-Node Hole $null })
     if (!$fields.Length) { return New-Application $ctor $params }
     $tail = $fields[-1]
@@ -230,10 +240,12 @@ function Read-Expression($node, $names, [switch] $Explicit) {
 function Add-Family($names, $name, $binders, $annotation, $block) {
     $signature = Read-Abstraction Pi $binders $annotation $names
     $family = New-Family $name (Expand-Core $signature).Term $binders.Length
+    $family.Data.Levels = @(Get-DeclaredLevels $world[$family.Data].Type)
     $names.Add($name, $family)
     $locals = $names.Clone()
     $info = $world[$family.Data]
     foreach ($param in $info.Parameters) { $locals[$param.Variable.Data] = $param.Variable }
+    $pending = @{ ($family.Data) = $true }
     $constructors = @(foreach ($line in @(Read-Commands $block)) {
         Assert-Name $line[0].Extent.Text
         $type = Read-Clause Pi $line $locals
@@ -256,11 +268,20 @@ function Read-Program([scriptblock] $Program, $world) {
     $scope = @{}
     $definitions = @{}
     $templates = @{}
+    $pending = @{}
+    $universes = [ordered]@{}
     $names = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Commands $Program.Ast)) {
         $site.Current = $line[0].Extent
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
         $command, $name = $line[0].Extent.Text, $line[1]
+        if ($command -ceq 'universe') {
+            foreach ($word in ($line | Select-Object -Skip 1)) {
+                Assert-Name $word.Extent.Text
+                $universes.Add($word.Extent.Text, (New-Level param $word.Extent.Text))
+            }
+            continue
+        }
         if ($command -cin 'check','run' -and $line.Count -eq 2) {
             $term = (Expand-Core (Read-Expression $name $names -Explicit)).Term
             $erase = if ($command -ceq 'run') { @{} }
@@ -296,10 +317,11 @@ function Read-Program([scriptblock] $Program, $world) {
         }
         $body = New-Abstraction Lam $params (Read-Expression $line[-1] $locals)
         $candidate = Expand-Core $body $goal -Generalize
-        $symbol = [Symbol]::new($name, @())
+        $levels = @(Get-DeclaredLevels $candidate.Term $goal) + $candidate.Levels
+        $symbol = [Symbol]::new($name, $levels)
         $ref = Add-Definition $symbol $candidate.Term $goal
         if ($candidate.Implicit) {
-            $templates[$symbol] = @{ Body = $body; Implicit = $candidate.Implicit }
+            $templates[$symbol] = $candidate.Implicit
         }
         $names.Add($name, $ref)
     }

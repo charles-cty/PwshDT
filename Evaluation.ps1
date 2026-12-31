@@ -143,7 +143,8 @@ function Test-Shape($left, $right, $solve) {
     }
     if ($left.Kind -ne $right.Kind) { return $false }
     switch ($left.Kind) {
-        { $_ -in 'Sort','Const' } { return $left.Data -eq $right.Data }
+        Sort { return Test-Level $left.Data $right.Data }
+        Const { return $left.Data -eq $right.Data }
         { $_ -in 'App','Elim' } {
             if ($left.Kind -eq 'Elim' -and ($left.Data.Family -ne $right.Data.Family -or
                 $left.Data.Induct -ne $right.Data.Induct)) { return $false }
