@@ -1,7 +1,9 @@
-function New-Units($paths, $execute = $false) {
+function New-Units($paths, $execute = $false, $libraries = @()) {
     @{
         Paths = @($paths | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
         Execute = $execute
+        # Host tactics can inspect and mutate Core objects.
+        Cache = !$libraries.Count
         Loaded = [hashtable]::new([StringComparer]::Ordinal)
     }
 }
@@ -33,6 +35,27 @@ function Find-Unit($name) {
     throw "Unknown module $name"
 }
 
+# Check a built-in library in isolation. Only its closed declarations
+# are shared. Specializations and user definitions stay in the caller.
+$builtins = @{}
+function Get-Builtin($name) {
+    if ($units.Cache -and $builtins[$name]) { return $builtins[$name] }
+    $library = switch ($name) { Logic { $logic } Prelude { $prelude } WellFounded { $wellFounded } }
+    $world = [ordered]@{}
+    $refs = [hashtable]::new([StringComparer]::Ordinal)
+    $null = Read-Program $library $world $refs Library
+    if ($name -ceq 'Logic') {
+        foreach ($key in @($refs.Keys)) {
+            if ($key -cin $logicExports) { continue }
+            $world[$refs[$key].Data].Private = $true
+            $refs.Remove($key)
+        }
+    }
+    $checked = @{ World = $world; Refs = $refs }
+    if ($units.Cache) { $builtins[$name] = $checked }
+    $checked
+}
+
 function Import-Unit($name, $destination, $expected = $null, $file = $null) {
     if (!$file) { Assert-Name $name }
     $unit = $units.Loaded[$name]
@@ -44,15 +67,9 @@ function Import-Unit($name, $destination, $expected = $null, $file = $null) {
         $units.Loaded.Add($name, $unit)
         if ($name -cin 'Logic','Prelude','WellFounded' -and !$file) {
             if ($expected) { throw "Expected a built-in library $name" }
-            $library = switch ($name) { Logic { $logic } Prelude { $prelude } WellFounded { $wellFounded } }
-            $null = Read-Program $library $world $unit.Refs Library
-            if ($name -ceq 'Logic') {
-                foreach ($key in @($unit.Refs.Keys)) {
-                    if ($key -cin $logicExports) { continue }
-                    $world[$unit.Refs[$key].Data].Private = $true
-                    $unit.Refs.Remove($key)
-                }
-            }
+            $checked = Get-Builtin $name
+            $unit.Refs = $checked.Refs
+            foreach ($entry in $checked.World.GetEnumerator()) { $world.Add($entry.Key, $entry.Value) }
         } else {
             $file ??= Find-Unit $name
             $image = [IO.File]::ReadAllBytes($file)
@@ -94,7 +111,10 @@ function Read-Unit($refs) {
     }
     if ($reader.BaseStream.Position -ne $reader.BaseStream.Length) { throw 'Trailing module data' }
     if ($units.Execute) {
-        $type = [Reflection.Assembly]::Load($image).GetType('Program', $true)
+        # Unload requests collection once the last field or delegate dies.
+        $context = [Runtime.Loader.AssemblyLoadContext]::new($id, $true)
+        try { $type = $context.LoadFromStream([IO.MemoryStream]::new($image)).GetType('Program', $true) }
+        finally { $context.Unload() }
         Initialize-Program $type $world
         foreach ($key in $refs.Keys) {
             if ($inherited[$key]) { continue }
@@ -115,7 +135,7 @@ function Export-DTModule {
     Assert-Name $Name
     if ($Name -cin 'Logic','Prelude','WellFounded') { throw "Reserved module $Name" }
     $world = [ordered]@{}
-    $units = New-Units $ModulePath $true
+    $units = New-Units $ModulePath $true $Libraries
     $computed = @{}
     $tactics = New-Registry $Libraries
     $exports = [hashtable]::new([StringComparer]::Ordinal)

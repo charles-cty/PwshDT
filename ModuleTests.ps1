@@ -38,6 +38,8 @@ try {
             run twice
         }
         if ($results[-1].Method.DeclaringType.Assembly.GetName().Name -cne 'Double') { throw 'Recompiled twice' }
+        if (!$results[-1].Method.Module.Assembly.IsCollectible) { throw 'Pinned DLL' }
+        if ($results[0].GetType().Assembly.GetName().Name -ne 'PwshDT.Linked') { throw 'DLL owns data' }
         $results[0..2] -join ' '
     }
     $out = & (Join-Path $PSHOME pwsh) -NoProfile -CommandWithArgs $child.ToString() $PSScriptRoot $dir

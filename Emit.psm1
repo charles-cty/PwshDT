@@ -10,16 +10,10 @@ $ErrorActionPreference = 'Stop'
 # Keep JIT values in a shared assembly. A result held at the prompt must
 # not keep the program, its code and all its globals alive.
 $valueTypes = @{}
-function Get-ValueType($module, [type] $base) {
-    $jit = $module.Assembly -isnot [PersistedAssemblyBuilder]
-    if ($jit) {
-        if ($valueTypes[$base]) { return $valueTypes[$base] }
-        $name = [AssemblyName]::new($base -eq [object] ? 'PwshDT.Runtime' : 'PwshDT.Linked')
-        $module = [AssemblyBuilder]::DefineDynamicAssembly($name, 'RunAndCollect').DefineDynamicModule('Data')
-    }
-
-    # A standalone program reads its own fields. Independently loaded DLLs
-    # need a common base because each assembly defines a distinct DtValue.
+function Get-ValueType([type] $base) {
+    if ($valueTypes[$base]) { return $valueTypes[$base] }
+    $name = [AssemblyName]::new($base -eq [object] ? 'PwshDT.Runtime' : 'PwshDT.Linked')
+    $module = [AssemblyBuilder]::DefineDynamicAssembly($name, 'RunAndCollect').DefineDynamicModule('Data')
     $value = $module.DefineType('DtValue', 'Public,Sealed', $base)
     $types = [type[]]@([int], [string], [object[]])
     $ctor = $value.DefineConstructor('Public', 'Standard', $types)
@@ -41,9 +35,15 @@ function Get-ValueType($module, [type] $base) {
         $il.Emit([OpCodes]::Stfld, $fields[$name])
     }
     $il.Emit([OpCodes]::Ret)
+    $il = $value.DefineMethod('Pack', 'Public,Static', [object], $types).GetILGenerator()
+    $il.Emit([OpCodes]::Ldarg_0)
+    $il.Emit([OpCodes]::Ldarg_1)
+    $il.Emit([OpCodes]::Ldarg_2)
+    $il.Emit([OpCodes]::Newobj, $ctor)
+    $il.Emit([OpCodes]::Ret)
     Add-ValueDisplay $value $fields
     $node = $value.CreateType()
-    if ($jit) { $valueTypes[$base] = $node }
+    $valueTypes[$base] = $node
     $node
 }
 
@@ -90,6 +90,7 @@ class Emitter {
 
     [type] $Value
     [ConstructorInfo] $Pack
+    [FieldBuilder] $Factory
     [bool] $Legacy
 
     Emitter($world, $assembly) {
@@ -97,12 +98,15 @@ class Emitter {
         $module = $assembly.DefineDynamicModule('Code')
         $imports = $world.Values.Where({ $_['Runtime'] })
         $linked = $assembly -is [PersistedAssemblyBuilder] -or $imports.Count
-        $this.Legacy = $imports.Where({ !$_.Runtime.DeclaringType.Assembly.GetType('DtValue') }, 'First').Count
+        $this.Legacy = $imports.Where({ !$_.Runtime.DeclaringType.GetField('Pack') }, 'First').Count
         $base = $linked ? [Tuple[int,string,object[]]] : [object]
-        $node = Get-ValueType $module $base
+        $node = Get-ValueType $base
         $this.Pack = $node.GetConstructors()[0]
         $this.Value = $linked ? $base : $node
         $this.Program = $module.DefineType('Program', 'Public')
+        if ($assembly -is [PersistedAssemblyBuilder]) {
+            $this.Factory = $this.Program.DefineField('Pack', [Func[int,string,object[],object]], 'Public,Static')
+        }
         $initMethod = $this.Program.DefineMethod('Initialize', 'Public,Static', [void], [type[]]@())
         $this.Init = $initMethod.GetILGenerator()
     }
@@ -226,26 +230,28 @@ class Emitter {
             }
             Null { $il.Emit([OpCodes]::Ldnull) }
             Const { $il.Emit([OpCodes]::Ldsfld, $this.Global($term.Data)) }
-            Shift {
-                $this.Emit($frame, $parts[0])
-                $il.Emit([OpCodes]::Castclass, $this.Value)
-                $node = $il.DeclareLocal($this.Value)
-                $il.Emit([OpCodes]::Stloc, $node)
-                $il.Emit([OpCodes]::Ldloc, $node)
-                $this.Load($il, 'Tag')
-                $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data)
-                $il.Emit([OpCodes]::Add)
-                foreach ($item in 'Name','Fields') {
+            { $_ -in 'Shift','Pack' } {
+                if ($this.Factory) { $il.Emit([OpCodes]::Ldsfld, $this.Factory) }
+                if ($term.Kind -eq 'Shift') {
+                    $this.Emit($frame, $parts[0])
+                    $il.Emit([OpCodes]::Castclass, $this.Value)
+                    $node = $il.DeclareLocal($this.Value)
+                    $il.Emit([OpCodes]::Stloc, $node)
                     $il.Emit([OpCodes]::Ldloc, $node)
-                    $this.Load($il, $item)
+                    $this.Load($il, 'Tag')
+                    $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data)
+                    $il.Emit([OpCodes]::Add)
+                    foreach ($item in 'Name','Fields') {
+                        $il.Emit([OpCodes]::Ldloc, $node)
+                        $this.Load($il, $item)
+                    }
+                } else {
+                    $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Tag)
+                    $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Ref.Data.Name)
+                    $this.Vector($frame, $parts)
                 }
-                $il.Emit([OpCodes]::Newobj, $this.Pack)
-            }
-            Pack {
-                $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Tag)
-                $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Ref.Data.Name)
-                $this.Vector($frame, $parts)
-                $il.Emit([OpCodes]::Newobj, $this.Pack)
+                if ($this.Factory) { $il.Emit([OpCodes]::Callvirt, $this.Factory.FieldType.GetMethod('Invoke')) }
+                else { $il.Emit([OpCodes]::Newobj, $this.Pack) }
             }
             Lam {
                 $fn = $this.Compile($term, $frame.Erase, $frame)
@@ -332,6 +338,13 @@ class Emitter {
 # Link values by declaration name. Delegates can therefore cross load
 # contexts without binding a permanent assembly name in the host.
 function Initialize-Program($type, $world) {
+    # DLLs construct the same shared nodes as the caller. Otherwise host
+    # reflection on a result can pin the whole collectible module.
+    $factory = $type.GetField('Pack')
+    if ($factory) {
+        $node = Get-ValueType ([Tuple[int,string,object[]]])
+        $factory.SetValue($null, $node.GetMethod('Pack').CreateDelegate($factory.FieldType))
+    }
     foreach ($symbol in $world.Keys) {
         $field = $world[$symbol]['Runtime']
         if ($field) {

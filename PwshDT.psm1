@@ -495,7 +495,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
 
 function Invoke-DT([scriptblock] $Program, [Alias('Tactics')] [hashtable[]] $Libraries = @(),
                    [string[]] $ModulePath = @()) {
-    $units = New-Units $ModulePath $true
+    $units = New-Units $ModulePath $true $Libraries
     $tactics = New-Registry $Libraries
     $world = @{}
     $computed = @{}
