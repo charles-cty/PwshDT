@@ -72,3 +72,29 @@ Assert-Rejected 'strictly positive' {
     type Box (A Type) : Type = { Mk (f (arr A A)) : (Box A) }
     type D : Type = { Pack (d (Box D)) : D }
 }
+
+# Refinement infers the dependent motive from the target. The impossible
+# arm reduces to an identity type, so the kernel can check a complete case.
+$values = Invoke-DT {
+    type N : Type = { Z : N; S (n N) : N }
+    type Eq (A Type) (x A) : (arr A Prop) = { Refl : (Eq A x x) }
+    type Vec (A Type) : (arr N Type) = {
+        Nil : (Vec A Z)
+        Cons (n N) (x A) (xs (Vec A n)) : (Vec A (S n))
+    }
+    let tail (A Type) (n N) (v (Vec A (S n))) : (Vec A n) = (match v { Cons k x xs => xs })
+    let cast (x N) (y N) (e (Eq N x y)) (P (arr N Type)) (p (P x)) : (P y) = (
+        refine e { Refl => p }
+    )
+    type Void : Prop = {}
+    let ne (p (Eq N Z (S Z))) : Void = (match p {})
+    let vec = (Cons N Z 2 (Nil N))
+    let ok : (Eq (Vec N Z) (tail N Z vec) (Nil N)) = { rfl }
+    run (cast Z Z (Refl N Z) (Vec N) (tail N Z vec))
+}
+if ("$values" -cne 'Nil') { throw 'Wrong index refinement' }
+Assert-Rejected 'Incomplete branches' {
+    type N : Type = { Z : N }
+    type I : (arr N Type) = { C : (I Z) }
+    let bad (i (I Z)) : (arr N N) = (match i {})
+}

@@ -68,18 +68,88 @@ function Expand-Reflexivity($goal) {
     New-Application $ctor.Ref $plan.Params
 }
 
+# Turn a known index pattern into a type-valued match. For Vec A (S n)
+# the S k arm rewrites n to k. Other arms return goal -> goal, inhabited
+# by identity at every sort. The kernel still checks every branch.
+function New-Refinement($pattern, $index, $goal, $level) {
+    if ($pattern.Kind -eq 'Var') { return $goal.Copy(@{ ($pattern) = $index }, $false) }
+    $app = Get-Spine (Get-Head $pattern)
+    if ($app.Head.Kind -ne 'Const' -or $world[$app.Head.Data].Kind -ne 'Ctor') { return $goal }
+    $ctor = $world[$app.Head.Data]
+    $parent = $world[$ctor.Parent]
+    if (!$parent.Sort -or $parent.Arity -ne $ctor.Offset) { return $goal }
+    $params = @($app.Arguments | Select-Object -First $ctor.Offset)
+    $family = New-Node Const $ctor.Parent
+    $ty = New-Application $family $params
+    $motive = New-Node Lam (New-Node Var i) @($ty, (New-Node Sort $level))
+    $arms = foreach ($other in $parent.Constructors) {
+        $fields = (Get-Telescope $other.Type $params).Binders
+        $result = $goal
+        if ($other.Tag -ne $ctor.Tag) {
+            $result = New-Node Pi (New-Node Var $absurd) @($goal, $goal)
+        } else {
+            for ($i = 0; $i -lt $fields.Length; $i++) {
+                $sub = $app.Arguments[$ctor.Offset + $i]
+                $result = New-Refinement $sub $fields[$i].Variable $result $level
+            }
+        }
+        New-Abstraction Lam $fields $result
+    }
+    $rule = [Recursor]@{ Family = $ctor.Parent }
+    New-Node Elim $rule (@($index, $motive) + $arms)
+}
+
+function Get-RefinedGoal($plan, $goal, $major, $scope) {
+    $level = Get-Sort $goal $scope
+    if ($major.Kind -eq 'Var') {
+        $goal = $goal.Copy(@{ ($major) = $plan.Binders[-1].Variable }, $false)
+    }
+    for ($i = 0; $i -lt $plan.Binders.Length - 1; $i++) {
+        $pattern = $plan.Arguments[$plan.Params.Length + $i]
+        $goal = New-Refinement $pattern $plan.Binders[$i].Variable $goal $level
+    }
+    $goal
+}
+
+function New-MissingBranch($ctor, $target, $scope) {
+    $fields = @()
+    for ($i = $ctor.Offset; $i -lt $ctor.Arity; $i++) {
+        $fields += @{ Variable = $target.Data; Domain = $target.Kids[0] }
+        $scope = Add-Local $scope $target.Data $target.Kids[0]
+        $target = $target.Kids[1]
+    }
+    $result = Get-Head $target
+    # A reachable branch might itself return A -> A. Only synthesize
+    # identity when reduction selected our own disjoint constructor arm.
+    if ($result.Kind -ne 'Pi' -or $result.Data.Data -ne $absurd) {
+        throw "Incomplete branches for $($ctor.Parent)"
+    }
+    $id = New-Node Lam $result.Data @($result.Kids[0], $result.Data)
+    New-Abstraction Lam $fields $id
+}
+
 function Expand-Case($term, $scope, $goal) {
     $major = Expand-Term $term.Kids[0] $scope
     $surface = $term.Data
     $family = (Get-Elimination $major.Type).Family
     $rule = [Recursor]@{ Family = $family.Data; Induct = $surface.Induct }
     $plan = Get-Plan $major.Type $rule
-    if ($plan.Branches.Length -ne $surface.Names.Length) { throw "Incomplete branches for $family" }
+    $absurd = [object]::new()
+    $missing = $plan.Branches.Length -gt $surface.Names.Length
+    $refine = ($missing -or $surface.Refine) -and $surface.Constant -and !$rule.Induct
+    if ($missing -and (!$refine -or $plan.Binders.Length -eq 1)) { throw "Incomplete branches for $family" }
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    foreach ($name in $surface.Names) {
+        if (!$seen.Add($name) -or $name -cnotin $plan.Branches.ForEach({ $_.Ref.Data.Name })) {
+            throw "Expected branch of $family exactly once, got $name"
+        }
+    }
     $body = $term.Kids[1]
     $motives = @(foreach ($case in $plan.Cases) {
         if ($surface.Constant) {
             $result = if ($body.Kind -eq 'Hole') { $goal } else { (Expand-Term $body $scope).Term }
             if (!$result) { throw 'Supply a result type for this match' }
+            if ($refine) { $result = Get-RefinedGoal $plan $result $major.Term $scope }
             New-Abstraction Lam $case.Binders $result
         } else {
             if ($surface.Motives) { $body = $surface.Motives[$case.Family.Data.Name] }
@@ -90,9 +160,10 @@ function Expand-Case($term, $scope, $goal) {
     })
     $branches = @(foreach ($ctor in $plan.Branches) {
         $index = [array]::IndexOf($surface.Names, $ctor.Ref.Data.Name)
-        if ($index -lt 0) { throw "Expected branch $($ctor.Ref)" }
         $target = Get-BranchType $ctor $plan $motives $rule.Induct
-        (Expand-Term $term.Kids[2 + $index] $scope $target).Term
+        if ($index -ge 0) { (Expand-Term $term.Kids[2 + $index] $scope $target).Term }
+        elseif ($missing) { New-MissingBranch $ctor $target $scope }
+        else { throw "Expected branch $($ctor.Ref)" }
     })
     $core = New-Node Elim $rule (@($major.Term) + $motives + $branches)
     $result = Get-MotiveResult $motives[0] $plan.Params.Length $plan.Type $major.Term

@@ -30,7 +30,7 @@ function Read-Words($pipeline) {
 
 function Assert-Name($name) {
     if ($name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*\z' -or
-        $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','fold','returns') {
+        $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','refine','fold','returns') {
         throw "Invalid name $name"
     }
 }
@@ -80,6 +80,7 @@ function Read-Case($words, $names) {
     $major = Read-Expression $words[1] $names
     $motive = New-Node Hole $null
     $info = @{ Motives = $null; Constant = $true; Names = @(); Induct = $words[0].Extent.Text -ceq 'fold' }
+    $info.Refine = $words[0].Extent.Text -ceq 'refine'
     if ($words.Count -eq 4) {
         $result = $words[2]
         if ($result -is [ParenExpressionAst] -and $result.Pipeline.PipelineElements[0] -is [CommandAst] -and
@@ -167,7 +168,7 @@ function Read-Call($command, $names) {
             $body = Read-Expression $words[5] $locals
             return New-Node Let $var @($value, $body)
         }
-        { $_ -cin 'fold', 'match' } { return Read-Case $words $names }
+        { $_ -cin 'fold', 'match','refine' } { return Read-Case $words $names }
     }
     # The call operator allows an expression, including a lambda, in function position.
     $head = Read-Expression $words[0] $names
