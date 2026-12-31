@@ -13,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Patterns.ps1"
 . "$PSScriptRoot/Tactic.ps1"
 . "$PSScriptRoot/Meta.ps1"
+. "$PSScriptRoot/Codec.ps1"
 . "$PSScriptRoot/Prelude.ps1"
 . "$PSScriptRoot/Logic.ps1"
 . "$PSScriptRoot/Verdict.ps1"
@@ -359,6 +360,10 @@ function Add-Families($names, $lines) {
     }
     $levels = @(Get-DeclaredLevels $types)
     foreach ($item in $block) { $item.Family.Data.Levels = $levels }
+    Publish-Block $block $names
+}
+
+function Publish-Block($block, $names) {
     Complete-Block $block
     foreach ($item in $block) {
         foreach ($ctor in $world[$item.Family.Data].Constructors) {
