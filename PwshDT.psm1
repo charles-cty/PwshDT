@@ -180,14 +180,18 @@ function Read-Name($name, $names, $explicit = $false) {
         }
     }
     if ($readingPattern -and $name -cmatch '^\?[a-zA-Z][a-zA-Z0-9_]*$') { return New-Node Capture $name }
-    $capture = $captures[$name]
-    if ($capture -and $capture.Outer -eq $names[$name]) { return $capture.Term }
     $symbol = $names[$name]
+    $capture = $captures[$name]
+    if ($capture -and $capture.Outer -eq $symbol) {
+        if (!$capture.Global) { return $capture.Term }
+        $symbol = $capture.Term
+    }
     if (!$symbol) { throw "Unknown name $name" }
     if ($explicit -or $symbol.Kind -ne 'Const') { return $symbol }
+    $omitted = $symbol.Data.Omitted
     if ($symbol.Data.Implicit) { $symbol = New-Node Auto $symbol.Data }
     elseif ($symbol.Data.Levels.Length) { $symbol = New-Node Poly $symbol.Data }
-    for ($i = 0; $i -lt $names[$name].Data.Omitted; $i++) {
+    for ($i = 0; $i -lt $omitted; $i++) {
         $symbol = New-Application $symbol (New-Node Hole implicit)
     }
     $symbol
@@ -409,7 +413,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         }
         if ($command -ceq 'tactic') {
             if ($line.Count -ne 3 -or $line[2] -isnot [ScriptBlockExpressionAst]) { throw 'Expected tactic name { steps }' }
-            $quote = Read-Quotation $line[2].ScriptBlock
+            $quote = Read-Quotation $line[2].ScriptBlock $names
             Add-Tactic $name.Extent.Text $quote
             if ($mode -eq 'Module') { $exports.Add($name.Extent.Text, $quote.Source) }
             continue

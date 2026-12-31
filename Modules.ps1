@@ -36,10 +36,14 @@ function Find-Unit($name) {
 function Import-Unit($name, $destination, $expected = $null, $file = $null) {
     if (!$file) { Assert-Name $name }
     $unit = $units.Loaded[$name]
-    if (!$unit) {
+    if ($unit) {
+        if ($unit.Busy) { throw "Cyclic import $name" }
+        if ($null -ne $expected -and $unit.Hash -cne $expected) { throw "Changed dependency $name" }
+    } else {
         $unit = @{ Busy = $true; Hash = ''; Refs = [hashtable]::new([StringComparer]::Ordinal) }
         $units.Loaded.Add($name, $unit)
         if ($name -cin 'Logic','Prelude','WellFounded' -and !$file) {
+            if ($expected) { throw "Expected a built-in library $name" }
             $library = switch ($name) { Logic { $logic } Prelude { $prelude } WellFounded { $wellFounded } }
             $null = Read-Program $library $world $unit.Refs Library
             if ($name -ceq 'Logic') {
@@ -59,8 +63,6 @@ function Import-Unit($name, $destination, $expected = $null, $file = $null) {
         }
         $unit.Busy = $false
     }
-    if ($unit.Busy) { throw "Cyclic import $name" }
-    if ($null -ne $expected -and $unit.Hash -cne $expected) { throw "Changed dependency $name" }
     foreach ($key in $unit.Refs.Keys) {
         $ref = $unit.Refs[$key]
         if ($destination[$key] -eq $ref) { continue }
@@ -88,7 +90,7 @@ function Read-Unit($refs) {
         $errors = $tokens = $null
         $ast = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
         if ($errors.Count) { throw "Invalid tactic $key" }
-        Add-Tactic $key (Read-Quotation $ast)
+        Add-Tactic $key (Read-Quotation $ast $refs)
     }
     if ($reader.BaseStream.Position -ne $reader.BaseStream.Length) { throw 'Trailing module data' }
     if ($units.Execute) {

@@ -22,8 +22,13 @@ function New-Registry($libraries) {
     $tactics
 }
 
-function Read-Quotation($block) {
+function Read-Quotation($block, $globals = $null) {
     $quote = [Tactic]::new(@(Read-Steps $block))
+    # Capture the module namespace. A local introduced inside the
+    # quotation can still shadow a declaration of the same name.
+    if ($null -ne $globals) {
+        $quote.Steps = @(@{ Op = 'Bind'; Values = $globals; Steps = $quote.Steps; Global = $true })
+    }
     $quote.Source = $block.Extent.Text
     if ($block.Parent -is [ScriptBlockExpressionAst]) {
         $quote.Source = $quote.Source.Substring(1, $quote.Source.Length - 2)

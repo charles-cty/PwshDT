@@ -21,6 +21,7 @@ class DtValue : System.Tuple[int,string,object[]] {
     }
 
     static [object] View($value) {
+        if ($value -is [DtValue]) { return $value }
         if ($value -isnot [Tuple[int,string,object[]]]) { return $value }
         $children = $value.Item3.Clone()
         for ($i = 0; $i -lt $children.Length; $i++) { $children[$i] = [DtValue]::View($children[$i]) }
@@ -50,7 +51,9 @@ class Emitter {
 
     Emitter($world, $assembly) {
         $this.World = $world
-        if ($assembly -is [PersistedAssemblyBuilder]) { $this.PackType = $this.Value }
+        if ($assembly -is [PersistedAssemblyBuilder] -or $world.Values.Where({ $_['Runtime'] }, 'First').Count) {
+            $this.PackType = $this.Value
+        }
         $this.Program = $assembly.DefineDynamicModule('Code').DefineType('Program', 'Public')
         $initMethod = $this.Program.DefineMethod('Initialize', 'Public,Static', [void], [type[]]@())
         $this.Init = $initMethod.GetILGenerator()

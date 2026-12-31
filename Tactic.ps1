@@ -245,7 +245,9 @@ function Invoke-Proof($script, $scope, $goal) {
                     $end = @{ Op = 'Restore'; Captures = $state.Captures }
                     $state.Captures = $state.Captures.Clone()
                     foreach ($key in $step.Values.Keys) {
-                        $state.Captures[$key] = @{ Outer = $state.Goals[0].Names[$key]; Term = $step.Values[$key] }
+                        $outerName = $state.Goals[0].Names[$key]
+                        if ($step['Global'] -and $outerName -eq $step.Values[$key]) { continue }
+                        $state.Captures[$key] = @{ Outer = $outerName; Term = $step.Values[$key]; Global = $step['Global'] }
                     }
                     $state.Work = $step.Steps + $end + $state.Work
                 }

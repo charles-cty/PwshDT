@@ -82,7 +82,9 @@ function Read-Term($locals = @()) {
         Const { Read-Reference }
         Var { $locals[$reader.ReadUInt16()] }
         { $_ -cin 'Lam','Let','Pi' } {
-            $x = New-Node Var ($reader.ReadString())
+            $label = $reader.ReadString()
+            if ($label -cnotmatch '\A[A-Za-z_][A-Za-z0-9_.]*\z') { throw 'Invalid binder name' }
+            $x = New-Node Var $label
             $domain = Read-Term $locals
             $body = Read-Term (@($x) + $locals)
             New-Node $kind $x @($domain, $body)
@@ -185,6 +187,9 @@ function Read-Declarations {
             $symbol.Implicit = $reader.ReadUInt16()
             $symbol.Omitted = $reader.ReadUInt16()
             $type = Read-Term
+            if ($symbol.Implicit + $symbol.Omitted -gt (Get-Telescope $type).Binders.Length) {
+                throw 'Invalid implicit parameter count'
+            }
             $ref = if ($kind -eq 'Axiom') { Add-Postulate $symbol $type Axiom $false }
             else {
                 $marked = $reader.ReadBoolean()
