@@ -143,7 +143,7 @@ Assert-Rejected 'Type mismatch' {
 }
 Assert-Rejected 'Type mismatch' {
     # Hurkens' encoding needs a small universe with a large product.
-    let largeProduct (A Type) (P (arr A Type)) : Type = (pi (X Type) (arr X X))
+    let forallLarge (P (arr Type Type)) : Type = (pi (X Type) (P X))
 }
 Assert-Rejected 'Type mismatch' {
     let U = (Type 1)
@@ -187,8 +187,9 @@ $more = Invoke-DT {
     let k (A Type) (B Type) (x A) (y B) = x
     let outer (B Type) = (k B)
     check outer
-    check (id H)
-    check (id Type)
+    let alias = id
+    check (alias H)
+    check (alias Type)
     check (arr (Type 2147483647) Type)
     check (arr Type (Type 2147483647))
     run (id (fn (x N) => x) Z)

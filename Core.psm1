@@ -16,6 +16,28 @@ class Symbol {
     [string] ToString() { return $this.Name }
 }
 
+# Only elaboration cells are assignable. A checked tree never contains one.
+class Hole {
+    [object[]] $Locals
+    [object] $Solution
+    [bool] $General
+
+    Hole($locals, $general) {
+        $this.Locals = $locals
+        $this.General = $general
+    }
+}
+
+class Recursor {
+    [Symbol] $Family
+    [bool] $Induct
+
+    Recursor([Symbol] $family, [bool] $induct) {
+        $this.Family = $family
+        $this.Induct = $induct
+    }
+}
+
 # A binder holds a variable node, its domain (or let value) and its body.
 # Only the body is in scope. Applications associate to the left.
 class Term {
@@ -27,13 +49,16 @@ class Term {
         $this.Kind = $kind
         $this.Data = $data
         $this.Kids = $kids
+        if ($this.Binds() -and ($data.Kind -ne 'Var' -or $kids.Length -ne 2)) {
+            throw "Invalid $kind binder"
+        }
     }
 
     [bool] Binds() { return $this.Kind -in 'Lam','Pi','Let' }
 
     [bool] Contains([Term] $needle) {
         if ($this -eq $needle) { return $true }
-        if ($this.Kind -eq "Const" -and $needle.Kind -eq "Const") { return $this.Data -eq $needle.Data }
+        if ($this.Kind -eq 'Const' -and $needle.Kind -eq 'Const') { return $this.Data -eq $needle.Data }
         foreach ($child in $this.Kids) {
             if ($child.Contains($needle)) { return $true }
         }
@@ -55,17 +80,18 @@ class Term {
             if ($seal) { throw 'Unsolved hole. Supply a type or argument.' }
         }
         if (!$this.Kids.Length) { return $this }
-        $node = [Term]::new($this.Kind, $this.Data, [Term[]]::new($this.Kids.Length))
-        $node.Kids[0] = $this.Kids[0].Copy($map, $seal)
+        $payload = $this.Data
+        $parts = [Term[]]::new($this.Kids.Length)
+        $parts[0] = $this.Kids[0].Copy($map, $seal)
         if ($this.Binds()) {
-            $node.Data = [Term]::new('Var', $this.Data.Data, @())
+            $payload = [Term]::new('Var', $this.Data.Data, @())
             $map = $map.Clone()
-            $map[$this.Data] = $node.Data
+            $map[$this.Data] = $payload
         }
-        for ($i = 1; $i -lt $this.Kids.Length; $i++) {
-            $node.Kids[$i] = $this.Kids[$i].Copy($map, $seal)
+        for ($i = 1; $i -lt $parts.Length; $i++) {
+            $parts[$i] = $this.Kids[$i].Copy($map, $seal)
         }
-        return $node
+        return [Term]::new($this.Kind, $payload, $parts)
     }
 
     [Term] Open([Term] $argument) {

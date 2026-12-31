@@ -116,11 +116,18 @@ function Compare-Value($left, $right, $solve) {
             }
         }
     }
-    throw "Type mismatch. Got $(ConvertTo-Term $left), expected $(ConvertTo-Term $right)"
+    $actual = ConvertTo-Term $left
+    $expected = ConvertTo-Term $right
+    if ($actual.Kind -eq 'Var' -and $expected.Kind -eq 'Var' -and $actual.Data -ceq $expected.Data) {
+        throw "Type mismatch. Two different binders are named $actual"
+    }
+    throw "Type mismatch. Got $actual, expected $expected"
 }
 
 function Assert-Equal($left, $right, [switch] $Solve) {
-    if ($Solve -and $right.Kind -eq 'Meta' -and !$right.Data.Solution -and $left.Kind -eq 'App') {
+    # Preserve source aliases in inferred types when the head is already neutral.
+    if ($Solve -and $right.Kind -eq 'Meta' -and !$right.Data.Solution -and
+        $left.Kind -eq 'App' -and (Get-Head $left) -eq $left) {
         return Resolve-Equation $right $left
     }
     if ($left -ne $right) { Compare-Value (Get-Value $left) (Get-Value $right) $Solve }

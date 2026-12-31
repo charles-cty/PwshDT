@@ -1,8 +1,7 @@
 # A hole has a telescope of permitted locals. Its occurrences supply
 # arguments in that order. A type hole can be generalized at a top-level let.
 function New-Hole([Term[]] $locals, [bool] $general = $false) {
-    $cell = @{ Locals = $locals; Solution = $null; General = $general }
-    New-Node Meta $cell $locals
+    New-Node Meta ([Hole]::new($locals, $general)) $locals
 }
 
 function Assert-Scope($term, $hole, $allowed) {
@@ -98,7 +97,7 @@ function Expand-Case($term, $scope, $goal) {
         }
         $motive = New-Abstraction Lam @($binders) (Expand-Term $body $locals).Term
     }
-    $rule = @{ Family = $plan.Family.Data; Induct = $surface.Induct }
+    $rule = [Recursor]::new($plan.Family.Data, $surface.Induct)
     $branches = @(foreach ($ctor in $ctors) {
         $index = [array]::IndexOf($surface.Names, $ctor.Ref.Data.Name)
         if ($index -lt 0) { throw "Expected branch $($ctor.Ref)" }
@@ -135,7 +134,7 @@ function Expand-Term($term, $scope, $goal = $null) {
         }
         Rfl {
             $core = Expand-Reflexivity $goal
-            Get-TermType $core $scope
+            $goal
         }
         Pi {
             $domain = Expand-Term $parts[0] $scope
@@ -200,7 +199,6 @@ function Get-TypeHoles($term) {
 # Generalized lets default to Type. For a use at Prop or a higher sort
 # derive a separate explicit declaration and check it before admission.
 function Get-Instance($use, $outer, $map) {
-    $decl = $world[$use.Ref.Data]
     $locals = $outer.Clone()
     foreach ($var in $use.Scope.Keys) { $locals[$var] = $use.Scope[$var].Copy($map, $true) }
     $levels = @(foreach ($hole in $use.Holes) { Get-Sort ($hole.Copy($map, $true)) $locals })
@@ -209,18 +207,15 @@ function Get-Instance($use, $outer, $map) {
         if ($sym.Name -ceq $use.Ref.Data.Name -and [Linq.Enumerable]::SequenceEqual[long](
             $sym.Levels, [long[]]$levels)) { return New-Node Const $sym }
     }
-    $body = $decl.Body
-    $binders = foreach ($level in $levels) {
-        @{ Variable = $body.Data; Domain = New-Node Sort $level }
-        $body = $body.Kids[1]
-    }
-    $body = New-Abstraction Lam @($binders) $body
+    # Re-elaborate the source so that nested calls also select the right
+    # instance. Only the checked specialization enters the environment.
+    $instance = Get-Checked $templates[$use.Ref.Data] -Generalize -Levels $levels
     $sym = [Symbol]::new($use.Ref.Data.Name, $levels)
-    $world.Add($sym, @{ Kind = 'Def'; Type = Get-TermType $body @{}; Body = $body })
+    $world.Add($sym, @{ Kind = 'Def'; Type = $instance.Type; Body = $instance.Term })
     New-Node Const $sym
 }
 
-function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{}) {
+function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{}, $Levels = @()) {
     $uses = [Collections.Generic.List[object]]::new()
     $expanded = Expand-Term $term $scope $expected
     $body = $expanded.Term
@@ -229,7 +224,9 @@ function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{
         foreach ($cell in @(Get-TypeHoles ($expanded.Type.Copy(@{}, $false)))) {
             if ($cell.Solution) { continue }
             $var = New-Node Var "T$($outer.Count + 1)"
-            $outer[$var] = New-Node Sort 1L
+            # Wrapping a lambda prepends it, reversing the discovery order.
+            $level = if ($Levels.Length) { $Levels[-1 - $outer.Count] } else { 1L }
+            $outer[$var] = New-Node Sort $level
             $cell.Solution = $var
             $body = New-Node Lam $var @($outer[$var], $body)
         }

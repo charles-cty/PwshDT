@@ -272,6 +272,7 @@ function Invoke-DT([scriptblock] $Program) {
     }
     $definitions = @{}
     $world = @{}
+    $templates = @{}
     $names = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Commands $Program.Ast)) {
         $site.Current = $line[0].Extent
@@ -309,6 +310,7 @@ function Invoke-DT([scriptblock] $Program) {
         $body = Read-Abstraction Lam $binders $line[-1] $names
         $checked = Get-Checked $body $goal -Generalize
         $symbol = [Symbol]::new($name, @())
+        if ($checked.Implicit) { $templates[$symbol] = $body }
         $world.Add($symbol, @{
             Kind = 'Def'
             Type = $goal ?? $checked.Type

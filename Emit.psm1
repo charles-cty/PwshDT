@@ -17,7 +17,9 @@ class DtValue {
 
     [string] ToString() {
         if (!$this.Fields.Length) { return $this.Name }
-        return "($($this.Name) $($this.Fields -join ' '))"
+        $visible = $this.Fields.Where({ $null -ne $_ })
+        if (!$visible.Count) { return $this.Name }
+        return "($($this.Name) $($visible -join ' '))"
     }
 }
 
@@ -96,6 +98,7 @@ class Emitter {
         switch ($term.Kind) {
             Var {
                 $i = $vars[$term]
+                if ($null -eq $i) { throw "Missing local $term" }
                 if ($i -is [LocalBuilder]) { $il.Emit([OpCodes]::Ldloc, $i) }
                 elseif ($i -eq -1) { $il.Emit([OpCodes]::Ldarg_1) }
                 else {
@@ -191,6 +194,7 @@ class Emitter {
 }
 
 function Invoke-Core($entries, $world, $code) {
+    if (!$entries.Where({ $_ -is [Term] }, 'First').Count) { return $entries }
     $emitter = [Emitter]::new($world, $code)
     $outputs = foreach ($term in $entries) {
         if ($term -is [string]) { $term }
