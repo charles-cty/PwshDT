@@ -131,18 +131,17 @@ function New-MissingBranch($ctor, $target, $scope) {
 function Expand-Case($term, $scope, $goal) {
     $major = Expand-Term $term.Kids[0] $scope
     $surface = $term.Data
-    $family = (Get-Elimination $major.Type).Family
+    $plan = Get-Elimination $major.Type
+    $family = $plan.Family
     $rule = [Recursor]@{ Family = $family.Data; Induct = $surface.Induct }
-    $plan = Get-Plan $major.Type $rule
+    $plan = Get-Plan $plan $rule
     $absurd = [object]::new()
-    $missing = $plan.Branches.Length -gt $surface.Names.Length
+    $missing = $plan.Branches.Length -gt $surface.Arms.Count
     $refine = ($missing -or $surface.Refine) -and $surface.Constant -and !$rule.Induct
     if ($missing -and (!$refine -or $plan.Binders.Length -eq 1)) { throw "Incomplete branches for $family" }
-    $seen = [Collections.Generic.HashSet[string]]::new()
-    foreach ($name in $surface.Names) {
-        if (!$seen.Add($name) -or $name -cnotin $plan.Branches.ForEach({ $_.Ref.Data.Name })) {
-            throw "Expected branch of $family exactly once, got $name"
-        }
+    $names = @($plan.Branches.ForEach({ $_.Ref.Data.Name }))
+    foreach ($name in $surface.Arms.Keys) {
+        if ($name -cnotin $names) { throw "Unexpected branch $name" }
     }
     $body = $term.Kids[1]
     $motives = @(foreach ($case in $plan.Cases) {
@@ -159,9 +158,9 @@ function Expand-Case($term, $scope, $goal) {
         }
     })
     $branches = @(foreach ($ctor in $plan.Branches) {
-        $index = [array]::IndexOf($surface.Names, $ctor.Ref.Data.Name)
+        $arm = $surface.Arms[$ctor.Ref.Data.Name]
         $target = Get-BranchType $ctor $plan $motives $rule.Induct
-        if ($index -ge 0) { (Expand-Term $term.Kids[2 + $index] $scope $target).Term }
+        if ($arm) { (Expand-Term $arm $scope $target).Term }
         elseif ($missing) { New-MissingBranch $ctor $target $scope }
         else { throw "Expected branch $($ctor.Ref)" }
     })
@@ -175,7 +174,7 @@ function Expand-Term($term, $scope, $goal = $null) {
     if ($term.Kind -in 'App','Poly') {
         $call = Get-Spine $term
         if ($call.Head.Kind -eq 'Poly') {
-            $ref = Select-Instance $call.Head $call.Arguments $scope
+            $ref = Select-Instance $call.Head $call.Arguments $scope $goal
             $term = New-Application $ref $call.Arguments
         }
     }

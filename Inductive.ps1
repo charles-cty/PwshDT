@@ -7,10 +7,6 @@ function Test-Occurrence($type, $block) {
     $false
 }
 
-function Complete-Family($family, $constructors) {
-    Complete-Block @(@{ Family = $family; Constructors = $constructors })
-}
-
 function Complete-Block($block) {
     if (!$block.Length) { throw 'Empty mutual block' }
     foreach ($item in $block) { Read-Constructors $item.Family $item.Constructors $block }
@@ -47,6 +43,7 @@ function Get-Group($root, $block) {
         $case = $queue[$owner]
         $case.Branches = @(foreach ($ctor in $case.Constructors) {
             $tel = Get-Telescope $ctor.Type $case.Params
+            if ($owner -ge $block.Length) { Assert-Indices (Get-Spine $tel.Tail) $ctor.Offset $block }
             $branch = $ctor.Clone()
             $branch.Owner = $owner
             $branch.Recursive = @()
@@ -73,33 +70,33 @@ function Find-Target($type, $queue, $params, $block, $scope) {
         throw 'Expected a strictly positive inductive field'
     }
     $target = $world[$head.Data]
-    # Nested parameters must be fixed across the block. Checking them
-    # in the parameter context rules out dependencies on local fields.
-    if ($null -ne $target.Constructors) {
-        if (!$target.Sort -or $target.Arity -ne $target.Parameters.Length) {
-            throw 'Expected a non-indexed data container'
+    if ($null -eq $target.Constructors) {
+        Assert-FamilyUse $head $params $type $block
+        for ($i = 0; $i -lt $block.Length; $i++) {
+            if ($queue[$i].Family.Data -eq $head.Data) { return $i }
         }
-        $null = Get-Sort $type $scope
-        if (!$world[$block[0].Family.Data].Sort) {
-            throw 'Nested data in a recursive proposition'
-        }
+        throw 'Unexpected pending family'
     }
+    # The container parameters may use the block parameters. Indices
+    # may vary with earlier fields but cannot contain recursive types.
+    if (!$target.Sort -or !$world[$block[0].Family.Data].Sort) { throw 'Expected nested data' }
+    $fixed = @($app.Arguments | Select-Object -First $target.Parameters.Length)
+    Assert-Indices $app $fixed.Length $block
+    $prefix = New-Application $head $fixed
+    $null = Get-TermType $prefix $scope
     for ($i = 0; $i -lt $queue.Count; $i++) {
         $case = $queue[$i]
         if ($case.Family.Data -ne $head.Data) { continue }
-        if ($null -eq $target.Constructors) { Assert-FamilyUse $head $params $type $block }
-        else { Assert-Equal (New-Application $head $case.Params) $type }
+        Assert-Equal (New-Application $head $case.Params) $prefix
         return $i
     }
-    if ($null -eq $target.Constructors) { throw 'Unexpected pending family' }
-    $queue.Add(@{ Family = $head; Params = $app.Arguments; Constructors = $target.Constructors })
+    $queue.Add(@{ Family = $head; Params = $fixed; Constructors = $target.Constructors })
     $queue.Count - 1
 }
 
 # Core layout is major, motives, branches. A recursive call changes
 # the focus but keeps the same motives and branch order.
-function Get-Plan($type, $rule, $first = $null) {
-    $plan = Get-Elimination $type
+function Get-Plan($plan, $rule, $first = $null) {
     $root = $world[$rule.Family]
     $group = $root.Group
     if (!$rule.Induct) { $group = @($group[0]) }
@@ -123,8 +120,7 @@ function Get-Plan($type, $rule, $first = $null) {
             Assert-Equal (New-Application $item.Family $argsAt) (New-Application $plan.Family $plan.Params)
             $plan.Clone()
         } else {
-            $indices = (Get-Telescope $world[$item.Family.Data].Type $argsAt).Binders
-            Get-Elimination (New-Application $item.Family ($argsAt + @($indices.ForEach('Variable'))))
+            Get-Case $item.Family $argsAt
         }
         $case.Index = $i
         $case.Start = $plan.Branches.Length

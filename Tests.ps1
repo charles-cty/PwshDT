@@ -323,12 +323,12 @@ $poly = Invoke-DT {
     let conditional (A (Sort (imax u v))) : (Sort (imax (max v u) v)) = A
     type Box (A (Type u)) : (Type u) = { Mk (x A) : (Box A) }
     let unbox (A (Type u)) (b (Box A)) : A = (match b { Mk x => x })
-    check (id P H)
+    check (id _ H)
     check (id (Type 2) (Type 1))
     check (at id 0)
     check (Sort (imax u 0))
     check (unbox Type (Mk Type N))
-    run (apply N N (id N) (unbox N (Mk N Z)))
+    run (apply N N (id N) (unbox N (Mk _ Z)))
 }
 if (($poly -join ';') -cne 'P;(Type 2);(pi (A Prop) (pi (x A) A));Type;Type;Z') {
     throw "Universe polymorphism failed $poly"
@@ -338,5 +338,11 @@ Assert-Rejected 'Type mismatch' { universe u v; let bad (A (Sort (imax u v))) : 
 Assert-Rejected 'universe' { universe u; type Bad (A (Type u)) : Type = { C (a A) : (Bad A) } }
 Assert-Rejected 'universe arity' { universe u; let id (A (Sort u)) (x A) = x; check (at id 0 1) }
 Assert-Rejected 'Invalid universe' { check (Sort missing) }
+Assert-Rejected 'uniformly Prop' { universe u; type U : (Sort u) = { C : U } }
+Assert-Rejected 'Conflicting universe' {
+    universe u
+    let same (A (Sort u)) (B (Sort u)) = A
+    check (same Prop Type)
+}
 & "$PSScriptRoot/Induction.ps1"
 'All tests passed'

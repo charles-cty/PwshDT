@@ -2,11 +2,8 @@
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-# A constant identifies one checked instance. Declarations live in the
-# program's environment. Names are for display and source lookup only.
 class Level {
     [string] $Op
-    [bool] $Conditional
     [object] $Left
     [object] $Right
 
@@ -17,6 +14,7 @@ class Level {
     }
 }
 
+# A symbol identifies one checked universe instance of a declaration.
 class Symbol {
     [string] $Name
     [object[]] $Levels

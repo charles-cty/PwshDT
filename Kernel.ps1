@@ -33,8 +33,8 @@ function Test-Logical($type, $scope) {
     (Get-Sort $head $scope) -eq 0
 }
 
-# The optional erasure table maps logical terms to true and singleton
-# eliminations to their runtime arguments. It never authorizes a check.
+# The optional erasure table holds logical terms and branch layouts.
+# It never authorizes a check.
 function Get-TermType($term, $scope, $erase = $null) {
     $parts = $term.Kids
     $actual = switch ($term.Kind) {
@@ -72,7 +72,7 @@ function Get-TermType($term, $scope, $erase = $null) {
         }
         Elim {
             $type = Get-TermType $parts[0] $scope $erase
-            $plan = Get-Plan $type $term.Data $parts[1]
+            $plan = Get-Plan (Get-Elimination $type) $term.Data $parts[1]
             $count = $plan.Cases.Length
             if ($parts.Length -ne 1 + $count + $plan.Branches.Length) { throw 'Invalid eliminator' }
             $motives = $parts[1..$count]
@@ -84,10 +84,8 @@ function Get-TermType($term, $scope, $erase = $null) {
                 }
                 $level
             })
-            if ($count -gt 1 -and $term.Data.Induct) {
-                foreach ($other in $levels) {
-                    if ([bool]$other -ne [bool]$levels[0]) { throw 'Incompatible computational motives' }
-                }
+            foreach ($other in $levels) {
+                if ([bool]$other -ne [bool]$levels[0]) { throw 'Incompatible computational motives' }
             }
             foreach ($ctor in $plan.Branches) {
                 $goal = Get-BranchType $ctor $plan $motives $term.Data.Induct
@@ -146,14 +144,19 @@ function New-Family($name, $signature, $offset) {
 
 function Assert-FamilyUse($family, $params, $type, $block) {
     $app = Get-Spine $type
-    if ($app.Head.Kind -ne 'Const' -or $app.Head.Data -ne $family.Data -or $app.Arguments.Length -ne $world[$family.Data].Arity) {
+    if ($app.Head.Kind -ne 'Const' -or $app.Head.Data -ne $family.Data -or
+        $app.Arguments.Length -ne $world[$family.Data].Arity) {
         throw "Expected a fully applied $family in a strictly positive position"
     }
     for ($i = 0; $i -lt $params.Length; $i++) {
         if ($app.Arguments[$i] -ne $params[$i]) { throw "Nonuniform parameter of $family" }
     }
-    foreach ($argument in $app.Arguments) {
-        if (Test-Occurrence $argument $block) { throw "Recursive occurrence in an index of $family" }
+    Assert-Indices $app $params.Length $block
+}
+
+function Assert-Indices($app, $offset, $block) {
+    foreach ($argument in ($app.Arguments | Select-Object -Skip $offset)) {
+        if (Test-Occurrence $argument $block) { throw "Recursive occurrence in an index of $($app.Head)" }
     }
 }
 
@@ -247,17 +250,21 @@ function Get-Elimination($type) {
         throw "Cannot eliminate $type"
     }
     $params = @($app.Arguments | Select-Object -First $info.Parameters.Length)
+    $plan = Get-Case $family $params
+    $plan.Type = $type
+    $plan.Arguments = $app.Arguments
+    $plan
+}
+
+function Get-Case($family, $params) {
+    $info = $world[$family.Data]
     $indices = (Get-Telescope $info.Type $params).Binders
     $variables = @($indices.ForEach('Variable'))
     $major = New-Application $family ($params + $variables)
     @{
-        Type = $type
-        Arguments = $app.Arguments
         Family = $family
         Info = $info
         Params = $params
-        Index = 0
-        Start = 0
         Binders = $indices + @{ Variable = New-Node Var major; Domain = $major }
     }
 }

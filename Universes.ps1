@@ -11,8 +11,7 @@ function New-Level($op, $a, $b = $null) {
         if ($b -isnot [Level] -or $b.Op -eq 'succ') { $op = 'max' }
         if ($a -isnot [Level] -and $b -isnot [Level]) { return [Math]::Max([long]$a,[long]$b) }
     }
-    $conditional = $op -eq 'imax' -or ($a -is [Level] -and $a.Conditional) -or ($b -is [Level] -and $b.Conditional)
-    [Level]@{ Op = $op; Left = $a; Right = $b; Conditional = $conditional }
+    [Level]@{ Op = $op; Left = $a; Right = $b }
 }
 
 function Resolve-Level($level, $map) {
@@ -21,11 +20,16 @@ function Resolve-Level($level, $map) {
     New-Level $level.Op (Resolve-Level $level.Left $map) (Resolve-Level $level.Right $map)
 }
 
-function Get-Parameters($level) {
+# For inequalities only split on parameters that can make an imax
+# range zero. Other parameters remain unbounded affine variables.
+function Get-Parameters($level, $guardsOnly = $false) {
     if ($level -isnot [Level]) { return }
-    if ($level.Op -eq 'param') { return $level }
-    Get-Parameters $level.Left
-    Get-Parameters $level.Right
+    if ($level.Op -eq 'param') {
+        if (!$guardsOnly) { $level }
+        return
+    }
+    Get-Parameters $level.Left $guardsOnly
+    Get-Parameters $level.Right ($guardsOnly -and $level.Op -ne 'imax')
 }
 
 # Once the zero tests of imax are known, a level is the maximum of
@@ -50,8 +54,7 @@ function Get-Bounds($level, $positive, [long] $offset = 0) {
 function Test-Bound($a, $b, $positive = @{}) {
     if ($a -isnot [Level] -and $b -isnot [Level]) { return $a -le $b }
     foreach ($expr in $a,$b) {
-        if ($expr -isnot [Level] -or !$expr.Conditional) { continue }
-        foreach ($param in (Get-Parameters $expr)) {
+        foreach ($param in (Get-Parameters $expr $true)) {
             if (!$positive.ContainsKey($param)) {
                 return (Test-Bound $a $b ($positive + @{ ($param) = $false })) -and
                        (Test-Bound $a $b ($positive + @{ ($param) = $true }))
@@ -163,18 +166,34 @@ function Get-Instance($symbol, $levels) {
 # Infer levels from arguments whose expected type is Sort u or Type u.
 # A compound constraint can be verified once the other arguments fix
 # its variables. The explicit (at f u ...) form resolves ambiguous uses.
-function Select-Instance($head, $arguments, $scope) {
+function Select-Instance($head, $arguments, $scope, $goal) {
     $symbol = $head.Data
-    $type = $world[$symbol].Type
+    $decl = $world[$symbol]
+    if ($goal -and $decl.Kind -eq 'Ctor') {
+        $expected = (Get-Spine (Get-Head $goal)).Head
+        if ($expected.Kind -eq 'Const' -and $expected.Data.Origin -eq $decl.Parent) {
+            return Get-Instance $symbol $expected.Data.Levels
+        }
+    }
+    $type = $decl.Type
     $map = @{}
+    $unknown = @{}
     foreach ($arg in $arguments) {
         if ($type.Kind -ne 'Pi') { break }
         $domain = $type.Kids[0]
+        $binder = $type.Data
         $type = $type.Kids[1]
-        if ($domain.Kind -ne 'Sort' -or $arg.Kind -eq 'Hole') { continue }
-        $target = $domain.Data
-        if ($target -isnot [Level]) { continue }
-        $level = Get-SortLevel (Expand-Term $arg $scope).Type
+        if ($domain.Kind -eq 'Sort' -and $domain.Data -is [Level]) {
+            $target = $domain.Data
+            if ($arg.Kind -eq 'Hole') {
+                $unknown[$binder] = $target
+                continue
+            }
+            $level = Get-SortLevel (Expand-Term $arg $scope).Type
+        } elseif ($unknown[$domain] -and $arg.Kind -notin 'Hole','Lam','Rfl') {
+            $target = $unknown[$domain]
+            $level = Get-Sort (Expand-Term $arg $scope).Type $scope
+        } else { continue }
         while ($target -is [Level] -and $target.Op -eq 'succ') {
             if ($level -is [Level] -and $level.Op -eq 'succ') { $level = $level.Left }
             elseif ($level -isnot [Level] -and $level) { $level-- }

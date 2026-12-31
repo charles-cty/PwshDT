@@ -11,6 +11,32 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Inductive.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 
+# This optional library uses the same elaborator and kernel as the program.
+# The two levels of wfFix describe the input and result sorts, respectively.
+$wellFounded = {
+    universe wfA wfB
+    type Acc (A (Sort wfA)) (r (arr A A Prop)) : (arr A Prop) = {
+        AccIntro (x A) (step (pi (y A) (arr (r y x) (Acc A r y)))) : (Acc A r x)
+    }
+    let WellFounded (A (Sort wfA)) (r (arr A A Prop)) = (pi (x A) (Acc A r x))
+    let wfStep (A (Sort wfA)) (r (arr A A Prop)) (B (arr A (Sort wfB))) = (
+        pi (x A) (arr (pi (y A) (arr (r y x) (B y))) (B x))
+    )
+    let wfFix (A (Sort wfA)) (r (arr A A Prop)) (wf (WellFounded A r)) = (
+        fn (B (arr A (Sort wfB))) (f (wfStep A r B)) (x A) => (
+            fold (wf x) (returns z p => (B z)) { AccIntro n step ih => (f n ih) }
+        )
+    )
+}
+
+function Read-Source($block) {
+    foreach ($line in @(Read-Commands $block)) {
+        if ($line.Count -eq 2 -and $line[0].Extent.Text -ceq 'use' -and $line[1].Extent.Text -ceq 'WellFounded') {
+            Read-Commands $wellFounded.Ast
+        } else { ,$line }
+    }
+}
+
 # Keep the native AST and extents up to elaboration. Never invoke a user block.
 function Read-Commands([ScriptBlockAst] $block) {
     if ($block.ParamBlock -or $block.BeginBlock -or $block.ProcessBlock -or
@@ -79,8 +105,13 @@ function Read-Proof($block, $names) {
 function Read-Case($words, $names) {
     $major = Read-Expression $words[1] $names
     $motive = New-Node Hole $null
-    $info = @{ Motives = $null; Constant = $true; Names = @(); Induct = $words[0].Extent.Text -ceq 'fold' }
-    $info.Refine = $words[0].Extent.Text -ceq 'refine'
+    $info = @{
+        Constant = $true
+        Induct = $words[0].Extent.Text -ceq 'fold'
+        Refine = $words[0].Extent.Text -ceq 'refine'
+        Motives = $null
+        Arms = [hashtable]::new([StringComparer]::Ordinal)
+    }
     if ($words.Count -eq 4) {
         $result = $words[2]
         if ($result -is [ParenExpressionAst] -and $result.Pipeline.PipelineElements[0] -is [CommandAst] -and
@@ -89,18 +120,19 @@ function Read-Case($words, $names) {
             $clause = Read-Words $result.Pipeline
             if ($clause[0].Extent.Text -ceq 'returns') { $motive = Read-Clause Lam $clause $names -Minimum 1 }
             else {
-                $info.Motives = @{}
+                $info.Motives = [hashtable]::new([StringComparer]::Ordinal)
                 foreach ($arm in @(Read-Commands $clause[1].ScriptBlock)) {
                     $info.Motives.Add($arm[0].Extent.Text, (Read-Clause Lam $arm $names -Minimum 1))
                 }
             }
         } else { $motive = Read-Expression $result $names }
     } elseif ($words.Count -ne 3) { throw 'Expected a value, optional result type and branches' }
-    $branches = @(foreach ($arm in @(Read-Commands $words[-1].ScriptBlock)) {
-        $info.Names += $arm[0].Extent.Text
-        Read-Clause Lam $arm $names
-    })
-    New-Node Case $info (@($major, $motive) + $branches)
+    foreach ($arm in @(Read-Commands $words[-1].ScriptBlock)) {
+        $name = $arm[0].Extent.Text
+        if ($info.Arms.ContainsKey($name)) { throw "Expected branch $name only once" }
+        $info.Arms.Add($name, (Read-Clause Lam $arm $names))
+    }
+    New-Node Case $info @($major, $motive)
 }
 
 # Constructors, branches and lambdas share a name, binders and a final expression.
@@ -124,7 +156,7 @@ function Read-Name($name, $names, $explicit = $false) {
     if (!$symbol) { throw "Unknown name $name" }
     if ($symbol.Kind -ne 'Const') { return $symbol }
     if (!$explicit -and $templates[$symbol.Data]) { return New-Node Auto $symbol.Data }
-    if (!$explicit -and $symbol.Data.Levels.Length -and !$pending[$symbol.Data]) {
+    if (!$explicit -and $symbol.Data.Levels.Length) {
         return New-Node Poly $symbol.Data
     }
     $symbol
@@ -248,7 +280,6 @@ function Read-Expression($node, $names, [switch] $Explicit) {
 
 function Add-Families($names, $lines) {
     $headers = $names.Clone()
-    $pending = @{}
     $block = @(foreach ($line in $lines) {
         if ($line[0].Extent.Text -cne 'type' -or $line.Count -lt 6 -or
             $line[-4].Extent.Text -cne ':' -or $line[-2].Extent.Text -cne '=') {
@@ -260,7 +291,6 @@ function Add-Families($names, $lines) {
         $signature = Read-Abstraction Pi $binders $line[-3] $headers
         $family = New-Family $name (Expand-Core $signature).Term $binders.Length
         $names.Add($name, $family)
-        $pending[$family.Data] = $true
         @{ Family = $family; Body = $line[-1].ScriptBlock }
     })
     foreach ($item in $block) {
@@ -298,10 +328,9 @@ function Read-Program([scriptblock] $Program, $world) {
     $scope = @{}
     $definitions = @{}
     $templates = @{}
-    $pending = @{}
     $universes = [ordered]@{}
     $names = [hashtable]::new([StringComparer]::Ordinal)
-    foreach ($line in @(Read-Commands $Program.Ast)) {
+    foreach ($line in @(Read-Source $Program.Ast)) {
         $site.Current = $line[0].Extent
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
         $command, $name = $line[0].Extent.Text, $line[1]

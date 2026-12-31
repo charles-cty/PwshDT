@@ -91,6 +91,6 @@ $ctors = @(
     @{ Name = 'Z'; Type = $family }
     @{ Name = 'Bad'; Type = $type }
 )
-Assert-Failure 'strictly positive' { Complete-Family $family $ctors }
+Assert-Failure 'strictly positive' { Complete-Block @(@{ Family = $family; Constructors = $ctors }) }
 if ($world.Count -ne 1) { throw 'A failed block exposed a constructor' }
 Assert-Failure 'Cannot eliminate' { Get-Elimination $family }

@@ -8,30 +8,20 @@ $values = Invoke-DT {
     let tree = (Sup (fn x => (Sup (fn y => Leaf))))
     let ok : (Eq N (depth tree) 2) = { rfl }
     run (depth tree)
-    type Acc (A Type) (r (arr A A Prop)) : (arr A Prop) = {
-        Intro (x A) (step (pi (y A) (arr (r y x) (Acc A r y)))) : (Acc A r x)
-    }
-    let Step (A Type) (r (arr A A Prop)) (B (arr A Type)) = (
-        pi (x A) (arr (pi (y A) (arr (r y x) (B y))) (B x))
-    )
-    let fix (A Type) (r (arr A A Prop)) (B (arr A Type)) (f (Step A r B)) (x A) (a (Acc A r x)) : (B x) = (
-        fold a (returns z p => (B z)) { Intro n step ih => (f n ih) }
-    )
+    use WellFounded
     type Void : Prop = {}
     let smaller (y N) (x N) : Prop = (match x { Z => Void; S k => (Eq N k y) })
-    let WellFounded (A Type) (r (arr A A Prop)) = (pi (x A) (Acc A r x))
     let wf (x N) : (Acc N smaller x) = (fold x (returns i => (Acc N smaller i)) {
-        Z => (Intro N smaller Z (fn y p => (match p {})))
-        S k ih => (Intro N smaller (S k) (fn y p => (match p (returns z e => (Acc N smaller z)) { Refl => ih })))
+        Z => (AccIntro N smaller Z (fn y p => (match p {})))
+        S k ih => (AccIntro N smaller (S k) (fn y p => (match p (returns z e => (Acc N smaller z)) { Refl => ih })))
     })
-    let terminates : (WellFounded N smaller) = wf
     let next (x N) : (arr (pi (y N) (arr (smaller y x) N)) N) = (
         match x (returns n => (arr (pi (y N) (arr (smaller y n) N)) N)) {
             Z => (fn ih => Z)
             S k => (fn ih => (S (ih k (Refl N k))))
         }
     )
-    let count (x N) = (fix N smaller (fn n => N) next x (wf x))
+    let count (x N) = (& (at wfFix 1 1) N smaller wf (fn n => N) next x)
     let counts : (Eq N (count 2) 2) = { rfl }
     run (count 3)
 }
@@ -74,7 +64,7 @@ Assert-Rejected 'strictly positive' {
 }
 
 # Refinement infers the dependent motive from the target. The impossible
-# arm reduces to an identity type, so the kernel can check a complete case.
+# arm reduces to A -> A, so the kernel can check a complete case.
 $values = Invoke-DT {
     type N : Type = { Z : N; S (n N) : N }
     type Eq (A Type) (x A) : (arr A Prop) = { Refl : (Eq A x x) }
@@ -91,6 +81,16 @@ $values = Invoke-DT {
     let vec = (Cons N Z 2 (Nil N))
     let ok : (Eq (Vec N Z) (tail N Z vec) (Nil N)) = { rfl }
     run (cast Z Z (Refl N Z) (Vec N) (tail N Z vec))
+
+    # A nested container can have a field-dependent index.
+    type Tree : Type = { Node (n N) (children (Vec Tree n)) : Tree }
+    let tip = (Node Z (Nil Tree))
+    let depth (t Tree) : N = (fold t {
+        Node n children d => (S d)
+        Nil => Z
+        Cons k x xs d rest => d
+    })
+    let two : (Eq N (depth (Node 1 (Cons Tree Z tip (Nil Tree)))) 2) = { rfl }
 }
 if ("$values" -cne 'Nil') { throw 'Wrong index refinement' }
 Assert-Rejected 'Incomplete branches' {
