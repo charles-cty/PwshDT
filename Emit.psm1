@@ -128,6 +128,7 @@ class Emitter {
                     $il.Emit([OpCodes]::Ldelem_Ref)
                 }
             }
+            Null { $il.Emit([OpCodes]::Ldnull) }
             Const { $il.Emit([OpCodes]::Ldsfld, $this.Global($term.Data)) }
             Pack {
                 $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Tag)
@@ -155,23 +156,9 @@ class Emitter {
                 $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
             }
             Elim {
-                $family = $this.World[$term.Data.Family]
-                if ($family.Sort) {
-                    $method = $this.Compile($term, $frame.Erase, $frame)
-                    $this.Emit($frame, $parts[0])
-                    $il.Emit([OpCodes]::Call, $method)
-                } elseif ($family.Singleton -and !$family.Constructors[0].Recursive.Length) {
-                    $this.Emit($frame, $parts[2])
-                    foreach ($arg in $layout) {
-                        $il.Emit([OpCodes]::Castclass, $this.Closure)
-                        if ($arg) { $this.Emit($frame, $arg) }
-                        else { $il.Emit([OpCodes]::Ldnull) }
-                        $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
-                    }
-                } else {
-                    # An empty family or one recursive constructor has no finite proof.
-                    $this.Unreachable($il)
-                }
+                $method = $this.Compile($term, $frame.Erase, $frame)
+                $this.Emit($frame, $layout.Major)
+                $il.Emit([OpCodes]::Call, $method)
             }
             default { throw "Cannot lower $($term.Kind)" }
         }
@@ -196,30 +183,28 @@ class Emitter {
 
     [void] Branches([MethodBuilder] $method, $term, $frame) {
         $il = $frame.IL
-        $ctors = $this.World[$term.Data.Family].Constructors
+        $layout = $frame.Erase[$term]
+        $ctors = $layout.Branches
+        $self = $il.DeclareLocal([object])
+        $frame.Locals[$layout.Self] = $self
+        $il.Emit([OpCodes]::Ldarg_0)
+        $il.Emit([OpCodes]::Ldftn, $method)
+        $il.Emit([OpCodes]::Newobj, $this.Closure.GetConstructors()[0])
+        $il.Emit([OpCodes]::Stloc, $self)
         $labels = [Label[]]@(foreach ($ctor in $ctors) { $il.DefineLabel() })
         $il.Emit([OpCodes]::Ldarg_1)
         $il.Emit([OpCodes]::Castclass, [DtValue])
         $il.Emit([OpCodes]::Callvirt, [DtValue].GetProperty('Tag').GetMethod)
         $il.Emit([OpCodes]::Switch, $labels)
         $this.Unreachable($il)
-        foreach ($info in $ctors) {
-            $il.MarkLabel($labels[$info.Tag])
-            $this.Emit($frame, $term.Kids[2 + $info.Tag])
-            foreach ($slot in $info.Fields) {
-                $il.Emit([OpCodes]::Castclass, $this.Closure)
-                $this.Field($il, $slot)
-                $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
+        foreach ($branch in $ctors) {
+            $il.MarkLabel($labels[$branch.Tag])
+            foreach ($var in $branch.Slots.Keys) {
+                $local = $frame.Locals[$var] = $il.DeclareLocal([object])
+                $this.Field($il, $branch.Slots[$var])
+                $il.Emit([OpCodes]::Stloc, $local)
             }
-            if ($term.Data.Induct) {
-                foreach ($i in $info.Recursive) {
-                    $il.Emit([OpCodes]::Castclass, $this.Closure)
-                    $il.Emit([OpCodes]::Ldarg_0)
-                    $this.Field($il, $info.Fields[$i])
-                    $il.Emit([OpCodes]::Call, $method)
-                    $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
-                }
-            }
+            $this.Emit($frame, $branch.Body)
             $il.Emit([OpCodes]::Ret)
         }
     }

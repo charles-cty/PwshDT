@@ -8,6 +8,7 @@ function Open-Closure($closure, $arg) {
 }
 
 function Apply-Value($fn, $arg) {
+    if ($fn.Kind -eq 'Recur') { return Invoke-Eliminator $fn.Data $arg $fn.Kids }
     if ($fn.Kind -eq 'Lambda') { return Open-Closure $fn $arg }
     New-Node App $null @($fn, $arg)
 }
@@ -34,8 +35,23 @@ function Invoke-Eliminator($rule, $major, $minors) {
         $branch = Apply-Value $branch $app.Arguments[$i]
     }
     if ($rule.Induct) {
-        foreach ($i in $ctor.Recursive) {
-            $ih = Invoke-Eliminator $rule $app.Arguments[$ctor.Offset + $i] $minors
+        foreach ($rec in $ctor.Recursive) {
+            $child = $app.Arguments[$ctor.Offset + $rec.Index]
+            if (!$rec.Binders.Length) { $ih = Invoke-Eliminator $rule $child $minors }
+            else {
+                # Delay descent until the branch supplies all function arguments.
+                $env = @{}
+                $type = $ctor.Type
+                foreach ($arg in $app.Arguments) {
+                    $env[$type.Data] = $arg
+                    $type = $type.Kids[1]
+                }
+                $call = New-Node Var recur
+                $env[$call] = New-Node Recur $rule $minors
+                $field = (Get-Telescope $ctor.Type).Binders[$ctor.Offset + $rec.Index].Variable
+                $value = New-Application $field @($rec.Binders.ForEach('Variable'))
+                $ih = Get-Value (New-Abstraction Lam $rec.Binders (New-Application $call $value)) $env
+            }
             $branch = Apply-Value $branch $ih
         }
     }

@@ -338,4 +338,5 @@ Assert-Rejected 'Type mismatch' { universe u v; let bad (A (Sort (imax u v))) : 
 Assert-Rejected 'universe' { universe u; type Bad (A (Type u)) : Type = { C (a A) : (Bad A) } }
 Assert-Rejected 'universe arity' { universe u; let id (A (Sort u)) (x A) = x; check (at id 0 1) }
 Assert-Rejected 'Invalid universe' { check (Sort missing) }
+& "$PSScriptRoot/Induction.ps1"
 'All tests passed'

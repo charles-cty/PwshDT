@@ -86,24 +86,15 @@ function Get-TermType($term, $scope, $erase = $null) {
             }
             $level = Get-SortLevel $type
             $scope = $outer
-            if ($level -and !$plan.Info.Sort -and $ctors.Length) {
-                if (!$plan.Info.Singleton) { throw 'Cannot eliminate this proposition into data' }
-                if ($null -ne $erase) {
-                    # The proof disappears. Its data fields come from the indices
-                    # of the major premise, which may themselves need erasure.
-                    $erase[$term] = @(foreach ($index in $ctors[0].Fields) {
-                        if ($index -lt 0) { $null }
-                        else {
-                            $arg = $plan.Arguments[$index]
-                            $null = Get-TermType $arg $scope $erase
-                            $arg
-                        }
-                    })
-                }
+            if ($level -and !$plan.Info.Sort -and $ctors.Length -and !$plan.Info.Singleton) {
+                throw 'Cannot eliminate this proposition into data'
             }
             foreach ($ctor in $ctors) {
                 $goal = Get-BranchType $ctor $plan.Params $parts[1] $term.Data.Induct
                 Assert-Equal (Get-TermType $parts[2 + $ctor.Tag] $scope $erase) $goal
+            }
+            if ($null -ne $erase -and $level) {
+                $erase[$term] = Get-BranchCode $plan $term $scope $erase
             }
             Get-MotiveResult $parts[1] $plan.Params.Length $plan.Type $parts[0]
         }
@@ -187,10 +178,14 @@ function Complete-Family($family, $constructors) {
             if ($info.Sort -and !(Test-Bound $level $info.Sort)) {
                 throw "Constructor field $field exceeds the universe of $family"
             }
-            # Only a direct recursive field can supply an induction hypothesis.
             if ($field.Mentions($family.Data)) {
-                Assert-FamilyUse $family $params $field
-                $recursive += $locals.Count - $params.Length
+                # The family may occur only in the result of a function field.
+                $path = Get-Telescope $field
+                foreach ($arg in $path.Binders) {
+                    if ($arg.Domain.Mentions($family.Data)) { throw 'Expected a strictly positive field' }
+                }
+                Assert-FamilyUse $family $params $path.Tail
+                $recursive += @{ Index = $fields.Length; Binders = $path.Binders }
             }
             # A field is erased (-1), stored in a data slot, or recovered
             # from a literal index of a single-constructor proposition.
@@ -239,9 +234,12 @@ function Get-BranchType($ctor, $params, $motive, $fold) {
     $value = New-Application $ctor.Ref ($params + $arguments)
     $result = Get-MotiveResult $motive $params.Length $tel.Tail $value
     if ($fold) {
-        foreach ($i in $ctor.Recursive) {
-            $field = $fields[$i]
-            $ih = Get-MotiveResult $motive $params.Length $field.Domain $field.Variable
+        foreach ($rec in $ctor.Recursive) {
+            $field = $fields[$rec.Index]
+            $path = Get-Telescope $field.Domain
+            $child = New-Application $field.Variable @($path.Binders.ForEach('Variable'))
+            $resultType = Get-MotiveResult $motive $params.Length $path.Tail $child
+            $ih = New-Abstraction Pi $path.Binders $resultType
             $fields += @{ Variable = New-Node Var ih; Domain = $ih }
         }
     }
@@ -269,4 +267,52 @@ function Get-Elimination($type) {
         Params = $params
         Binders = $indices + @{ Variable = New-Node Var major; Domain = $major }
     }
+}
+
+# A singleton proof has no runtime representation. Its indices supply
+# the data arguments of the sole branch, including recursive calls on Acc.
+function Get-RuntimeMajor($info, $value, $type, $scope, $erase) {
+    if ($info.Sort -or !$info.Constructors.Length) { return $value }
+    $argsAt = (Get-Spine $type).Arguments
+    $ctor = $info.Constructors[0]
+    $fields = @(for ($i = 0; $i -lt $argsAt.Length; $i++) {
+        if ($i -in $ctor.Fields) {
+            $null = Get-TermType $argsAt[$i] $scope $erase
+            $argsAt[$i]
+        } else { New-Node Null $null }
+    })
+    New-Node Pack $ctor $fields
+}
+
+# Derive runtime calls from the same telescope as the induction hypotheses.
+# The emitter only needs ordinary closures and a reference to the fold.
+function Get-BranchCode($plan, $term, $scope, $erase) {
+    $self = New-Node Var recur
+    $major = Get-RuntimeMajor $plan.Info $term.Kids[0] $plan.Type $scope $erase
+    $branches = @(foreach ($ctor in $plan.Info.Constructors) {
+        $tel = Get-Telescope $ctor.Type $plan.Params
+        $slots = @{}
+        $locals = $scope.Clone()
+        $argsAt = @($tel.Binders.ForEach('Variable'))
+        for ($i = 0; $i -lt $argsAt.Length; $i++) {
+            $slots[$argsAt[$i]] = $ctor.Fields[$i]
+            $locals[$argsAt[$i]] = $tel.Binders[$i].Domain
+        }
+        if ($term.Data.Induct) {
+            foreach ($rec in $ctor.Recursive) {
+                $path = Get-Telescope $tel.Binders[$rec.Index].Domain
+                $inner = $locals.Clone()
+                foreach ($b in $path.Binders) {
+                    $inner[$b.Variable] = $b.Domain
+                    if (Test-Logical $b.Domain $inner) { $erase[$b.Variable] = $true }
+                }
+                $child = New-Application $argsAt[$rec.Index] @($path.Binders.ForEach('Variable'))
+                $arg = Get-RuntimeMajor $plan.Info $child $path.Tail $inner $erase
+                $argsAt += New-Abstraction Lam $path.Binders (New-Application $self $arg)
+            }
+        }
+        $body = New-Application $term.Kids[2 + $ctor.Tag] $argsAt
+        @{ Tag = $ctor.Tag; Slots = $slots; Body = $body }
+    })
+    @{ Major = $major; Self = $self; Branches = $branches }
 }
