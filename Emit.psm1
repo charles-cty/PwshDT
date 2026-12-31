@@ -16,7 +16,6 @@ class DtValue {
     }
 
     [string] ToString() {
-        if (!$this.Fields.Length) { return $this.Name }
         $visible = $this.Fields.Where({ $null -ne $_ })
         if (!$visible.Count) { return $this.Name }
         return "($($this.Name) $($visible -join ' '))"
@@ -32,11 +31,9 @@ class Emitter {
     [type] $Closure = [Func[object,object]]
 
     [hashtable] $World
-    [hashtable] $Code
     [ILGenerator] $Init
 
-    Emitter($world, $code) {
-        $this.Code = $code
+    Emitter($world) {
         $this.World = $world
         $name = [AssemblyName]::new('PwshDT')
         $assembly = [AssemblyBuilder]::DefineDynamicAssembly($name, 'RunAndCollect')
@@ -44,19 +41,48 @@ class Emitter {
         $this.Init = $this.Program.DefineTypeInitializer().GetILGenerator()
     }
 
-    [MethodBuilder] Method([type[]] $parameters) {
+    # Emit the body first. Each free variable gets a slot on first use.
+    # Loading those slots in the caller also handles nested captures.
+    # Locals maps each binder to a local, the argument (-1), or a capture (0 and up).
+    [MethodBuilder] Compile([Term] $term, $erase, $caller) {
+        $parameters = [type[]]@()
+        if ($caller) { $parameters = [type[]]@([object[]], [object]) }
         $this.Serial++
-        return $this.Program.DefineMethod("term$($this.Serial)", 'Public,Static', [object], $parameters)
+        $method = $this.Program.DefineMethod("term$($this.Serial)", 'Public,Static', [object], $parameters)
+        $frame = @{
+            IL = $method.GetILGenerator()
+            Erase = $erase
+            Locals = @{}
+            Free = [Collections.Generic.List[Term]]::new()
+        }
+        if ($caller -and $term.Kind -eq 'Elim') {
+            $this.Branches($method, $term, $frame)
+        } else {
+            if ($caller) {
+                $frame.Locals[$term.Data] = -1
+                $term = $term.Kids[1]
+            }
+            $this.Emit($frame, $term)
+            $frame.IL.Emit([OpCodes]::Ret)
+        }
+        if ($frame.Free.Count) {
+            if (!$caller) { throw 'Free variable in closed term' }
+            $this.Vector($caller, $frame.Free)
+        } elseif ($caller) { $caller.IL.Emit([OpCodes]::Ldnull) }
+        return $method
     }
 
     # Referenced declarations form a DAG. Emit dependencies first so the
     # type initializer constructs each global value exactly once.
     [FieldBuilder] Global([Symbol] $sym) {
         if ($this.Globals[$sym]) { return $this.Globals[$sym] }
-        $method = $this.Method(@())
-        $il = $method.GetILGenerator()
-        $this.Emit($il, $this.Code[$sym], @{})
-        $il.Emit([OpCodes]::Ret)
+        $decl = $this.World[$sym]
+        if ($decl.Kind -eq 'Ctor') {
+            $binders = (Get-Telescope $decl.Type).Binders
+            $fields = @($binders.ForEach('Variable') | Select-Object -Skip $decl.Offset)
+            $body = New-Abstraction Lam $binders (New-Node Pack $decl $fields)
+            $method = $this.Compile($body, @{}, $null)
+        } else { $method = $this.Compile($decl.Body, $decl.Erase, $null) }
         $field = $this.Program.DefineField($method.Name, [object], 'Private,Static,InitOnly')
         $this.Init.Emit([OpCodes]::Call, $method)
         $this.Init.Emit([OpCodes]::Stsfld, $field)
@@ -64,41 +90,33 @@ class Emitter {
         return $field
     }
 
-    # Captured slots start at zero. The current argument uses slot -1.
-    # An empty environment uses a null target and allocates no array.
-    [hashtable] Capture([ILGenerator] $il, $vars, $bodies) {
-        $env = @{}
-        $used = @(foreach ($var in $vars.Keys) {
-            foreach ($expr in $bodies) {
-                if ($expr.Contains($var)) {
-                    $env[$var] = $env.Count
-                    $var
-                    break
-                }
-            }
-        })
-        if ($used.Length) { $this.Vector($il, $used, $vars) }
-        else { $il.Emit([OpCodes]::Ldnull) }
-        return $env
-    }
-
-    [void] Vector([ILGenerator] $il, $elements, $vars) {
-        $il.Emit([OpCodes]::Ldc_I4, [int]$elements.Length)
+    [void] Vector($frame, $elements) {
+        $il = $frame.IL
+        $il.Emit([OpCodes]::Ldc_I4, [int]$elements.Count)
         $il.Emit([OpCodes]::Newarr, [object])
-        for ($i = 0; $i -lt $elements.Length; $i++) {
+        for ($i = 0; $i -lt $elements.Count; $i++) {
             $il.Emit([OpCodes]::Dup)
             $il.Emit([OpCodes]::Ldc_I4, $i)
-            $this.Emit($il, $elements[$i], $vars)
+            $this.Emit($frame, $elements[$i])
             $il.Emit([OpCodes]::Stelem_Ref)
         }
     }
 
-    [void] Emit([ILGenerator] $il, [Term] $term, [hashtable] $vars) {
+    # Preserve arity across instantiations. Types and proofs occupy null slots.
+    [void] Emit($frame, [Term] $term) {
+        $il = $frame.IL
+        if ($frame.Erase[$term]) {
+            $il.Emit([OpCodes]::Ldnull)
+            return
+        }
         $parts = $term.Kids
         switch ($term.Kind) {
             Var {
-                $i = $vars[$term]
-                if ($null -eq $i) { throw "Missing local $term" }
+                $i = $frame.Locals[$term]
+                if ($null -eq $i) {
+                    $i = $frame.Locals[$term] = $frame.Free.Count
+                    $frame.Free.Add($term)
+                }
                 if ($i -is [LocalBuilder]) { $il.Emit([OpCodes]::Ldloc, $i) }
                 elseif ($i -eq -1) { $il.Emit([OpCodes]::Ldarg_1) }
                 else {
@@ -108,49 +126,47 @@ class Emitter {
                 }
             }
             Const { $il.Emit([OpCodes]::Ldsfld, $this.Global($term.Data)) }
-            Erased { $il.Emit([OpCodes]::Ldnull) }
-            Unreachable {
-                $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
-                $il.Emit([OpCodes]::Throw)
-            }
             Pack {
                 $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Tag)
                 $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Ref.Data.Name)
-                $this.Vector($il, $parts, $vars)
+                $this.Vector($frame, $parts)
                 $il.Emit([OpCodes]::Newobj, [DtValue].GetConstructors()[0])
             }
             Lam {
-                $fn = $this.Method(@([object[]], [object]))
-                $body = $fn.GetILGenerator()
-                $env = $this.Capture($il, $vars, $parts[1])
-                $env[$term.Data] = -1
-                $this.Emit($body, $parts[1], $env)
-                $body.Emit([OpCodes]::Ret)
+                $fn = $this.Compile($term, $frame.Erase, $frame)
                 $il.Emit([OpCodes]::Ldftn, $fn)
                 $il.Emit([OpCodes]::Newobj, $this.Closure.GetConstructors()[0])
             }
             Let {
-                $locals = $vars.Clone()
-                $locals[$term.Data] = $il.DeclareLocal([object])
-                $this.Emit($il, $parts[0], $vars)
-                $il.Emit([OpCodes]::Stloc, $locals[$term.Data])
-                $this.Emit($il, $parts[1], $locals)
+                $this.Emit($frame, $parts[0])
+                $local = $frame.Locals[$term.Data] = $il.DeclareLocal([object])
+                $il.Emit([OpCodes]::Stloc, $local)
+                $this.Emit($frame, $parts[1])
             }
             App {
-                $this.Emit($il, $parts[0], $vars)
+                $this.Emit($frame, $parts[0])
                 $il.Emit([OpCodes]::Castclass, $this.Closure)
-                $this.Emit($il, $parts[1], $vars)
+                $this.Emit($frame, $parts[1])
                 $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
             }
             Elim {
-                $method = $this.Method(@([object[]], [object]))
-                $env = $this.Capture($il, $vars, ($parts | Select-Object -Skip 2))
-                $this.Branches($method, $term, $env)
-                $this.Emit($il, $parts[0], $vars)
-                $il.Emit([OpCodes]::Call, $method)
+                $family = $this.World[$term.Data.Family]
+                if ($family.Sort) {
+                    $method = $this.Compile($term, $frame.Erase, $frame)
+                    $this.Emit($frame, $parts[0])
+                    $il.Emit([OpCodes]::Call, $method)
+                } elseif ($family.Constructors.Length) {
+                    # The kernel permits only a fieldless singleton or an empty proof here.
+                    $this.Emit($frame, $parts[2])
+                } else { $this.Unreachable($il) }
             }
             default { throw "Cannot lower $($term.Kind)" }
         }
+    }
+
+    [void] Unreachable([ILGenerator] $il) {
+        $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
+        $il.Emit([OpCodes]::Throw)
     }
 
     [void] Field([ILGenerator] $il, [int] $index) {
@@ -161,19 +177,18 @@ class Emitter {
         $il.Emit([OpCodes]::Ldelem_Ref)
     }
 
-    [void] Branches([MethodBuilder] $method, $term, $vars) {
-        $il = $method.GetILGenerator()
+    [void] Branches([MethodBuilder] $method, $term, $frame) {
+        $il = $frame.IL
         $ctors = $this.World[$term.Data.Family].Constructors
         $labels = [Label[]]@(foreach ($ctor in $ctors) { $il.DefineLabel() })
         $il.Emit([OpCodes]::Ldarg_1)
         $il.Emit([OpCodes]::Castclass, [DtValue])
         $il.Emit([OpCodes]::Callvirt, [DtValue].GetProperty('Tag').GetMethod)
         $il.Emit([OpCodes]::Switch, $labels)
-        $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
-        $il.Emit([OpCodes]::Throw)
+        $this.Unreachable($il)
         foreach ($info in $ctors) {
             $il.MarkLabel($labels[$info.Tag])
-            $this.Emit($il, $term.Kids[2 + $info.Tag], $vars)
+            $this.Emit($frame, $term.Kids[2 + $info.Tag])
             for ($i = 0; $i -lt $info.Arity - $info.Offset; $i++) {
                 $il.Emit([OpCodes]::Castclass, $this.Closure)
                 $this.Field($il, $i)
@@ -193,18 +208,12 @@ class Emitter {
     }
 }
 
-function Invoke-Core($entries, $world, $code) {
-    if (!$entries.Where({ $_ -is [Term] }, 'First').Count) { return $entries }
-    $emitter = [Emitter]::new($world, $code)
-    $outputs = foreach ($term in $entries) {
-        if ($term -is [string]) { $term }
-        else {
-            $entry = $emitter.Method(@())
-            $il = $entry.GetILGenerator()
-            $emitter.Emit($il, $term, @{})
-            $il.Emit([OpCodes]::Ret)
-            $entry
-        }
+function Invoke-Core($entries, $world) {
+    if (!$entries.Where({ $_ -isnot [string] }, 'First').Count) { return $entries }
+    $emitter = [Emitter]::new($world)
+    $outputs = foreach ($entry in $entries) {
+        if ($entry -is [string]) { $entry }
+        else { $emitter.Compile($entry.Term, $entry.Erase, $null) }
     }
     $emitter.Init.Emit([OpCodes]::Ret)
     $type = $emitter.Program.CreateType()

@@ -1,9 +1,7 @@
 # The checker derives a type for explicit terms only. All references
 # resolve in the current program. A definition is absent from its own body.
 function Add-Local($scope, $var, $type) {
-    $locals = $scope.Clone()
-    $locals.Add($var, $type)
-    $locals
+    $scope + @{ ($var) = $type }
 }
 
 function Get-SortLevel($type) {
@@ -69,8 +67,7 @@ function Get-TermType($term, $scope, $erase = $null) {
         Let {
             $type = Get-TermType $parts[0] $scope $erase
             $locals = Add-Local $scope $term.Data $type
-            $definitions = $definitions.Clone()
-            $definitions[$term.Data] = Get-Value $parts[0]
+            $definitions = Add-Local $definitions $term.Data (Get-Value $parts[0])
             $result = Get-TermType $parts[1] $locals $erase
             $result.Copy(@{ ($term.Data) = $parts[0] }, $false)
         }
@@ -145,7 +142,7 @@ function Assert-FamilyUse($family, $params, $type) {
         if ($app.Arguments[$i] -ne $params[$i]) { throw "Nonuniform parameter of $family" }
     }
     foreach ($argument in $app.Arguments) {
-        if ($argument.Contains($family)) { throw "Recursive occurrence in an index of $family" }
+        if ($argument.Mentions($family.Data)) { throw "Recursive occurrence in an index of $family" }
     }
 }
 
@@ -154,7 +151,7 @@ function Assert-FamilyUse($family, $params, $type) {
 function Complete-Family($family, $constructors) {
     $info = $world[$family.Data]
     if ($null -ne $info.Constructors) { throw "Already defined $family" }
-    $params = @(foreach ($binder in $info.Parameters) { $binder.Variable })
+    $params = @($info.Parameters.ForEach('Variable'))
     $ctors = @()
     foreach ($entry in $constructors) {
         $tel = Get-Telescope $entry.Type
@@ -167,7 +164,7 @@ function Complete-Family($family, $constructors) {
                 throw "Constructor field $field exceeds the universe of $family"
             }
             # Only a direct recursive field can supply an induction hypothesis.
-            if ($field.Contains($family)) {
+            if ($field.Mentions($family.Data)) {
                 Assert-FamilyUse $family $params $field
                 $recursive += $locals.Count - $params.Length
             }
@@ -189,12 +186,6 @@ function Complete-Family($family, $constructors) {
     $info.Constructors = $ctors
 }
 
-function Get-Specialization($type, $arguments) {
-    if (!$arguments.Length) { $type = $type.Copy(@{}, $false) }
-    foreach ($argument in $arguments) { $type = $type.Open($argument) }
-    Get-Telescope $type
-}
-
 # The motive takes the indices, then the value. A branch must produce
 # the motive at the indices returned by its own constructor.
 function Get-MotiveResult($motive, $offset, $type, $value) {
@@ -203,9 +194,9 @@ function Get-MotiveResult($motive, $offset, $type, $value) {
 }
 
 function Get-BranchType($ctor, $params, $motive, $fold) {
-    $tel = Get-Specialization $ctor.Type $params
+    $tel = Get-Telescope $ctor.Type $params
     $fields = $tel.Binders
-    $arguments = @(foreach ($field in $fields) { $field.Variable })
+    $arguments = @($fields.ForEach('Variable'))
     $value = New-Application $ctor.Ref ($params + $arguments)
     $result = Get-MotiveResult $motive $params.Length $tel.Tail $value
     if ($fold) {
@@ -228,8 +219,8 @@ function Get-Elimination($type) {
         throw "Cannot eliminate $type"
     }
     $params = @($app.Arguments | Select-Object -First $info.Parameters.Length)
-    $indices = (Get-Specialization $info.Type $params).Binders
-    $variables = @(foreach ($index in $indices) { $index.Variable })
+    $indices = (Get-Telescope $info.Type $params).Binders
+    $variables = @($indices.ForEach('Variable'))
     $major = New-Application $family ($params + $variables)
     @{
         Type = $type

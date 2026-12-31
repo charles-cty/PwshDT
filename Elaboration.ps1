@@ -1,7 +1,8 @@
 # A hole has a telescope of permitted locals. Its occurrences supply
 # arguments in that order. A type hole can be generalized at a top-level let.
 function New-Hole([Term[]] $locals, [bool] $general = $false) {
-    New-Node Meta ([Hole]::new($locals, $general)) $locals
+    $cell = [Hole]@{ Locals = $locals; General = $general }
+    New-Node Meta $cell $locals
 }
 
 function Assert-Scope($term, $hole, $allowed) {
@@ -75,29 +76,15 @@ function Expand-Case($term, $scope, $goal) {
     if ($ctors.Length -ne $surface.Names.Length) { throw "Incomplete branches for $($plan.Family)" }
     $body = $term.Kids[1]
     if ($surface.Constant) {
-        if ($body.Kind -eq 'Hole') {
-            if (!$goal) { throw 'Supply a result type for this match' }
-            $motive = New-Abstraction Lam $plan.Binders $goal
-        } else {
-            $motive = New-Abstraction Lam $plan.Binders (Expand-Term $body $scope).Term
-        }
+        $result = if ($body.Kind -eq 'Hole') { $goal } else { (Expand-Term $body $scope).Term }
+        if (!$result) { throw 'Supply a result type for this match' }
+        $motive = New-Abstraction Lam $plan.Binders $result
     } else {
-        $locals = $scope
-        $map = @{}
-        $binders = foreach ($binder in $plan.Binders) {
-            if ($body.Kind -ne 'Lam') { throw 'Wrong number of motive arguments' }
-            $domain = $binder.Domain.Copy($map, $false)
-            if ($body.Kids[0].Kind -ne 'Hole') {
-                Assert-Equal (Expand-Term $body.Kids[0] $locals).Term $domain -Solve
-            }
-            $map[$binder.Variable] = $body.Data
-            $locals = Add-Local $locals $body.Data $domain
-            @{ Variable = $body.Data; Domain = $domain }
-            $body = $body.Kids[1]
-        }
-        $motive = New-Abstraction Lam @($binders) (Expand-Term $body $locals).Term
+        # Check a dependent motive like any lambda. Only its result sort is unknown.
+        $expected = New-Abstraction Pi $plan.Binders (New-Hole @())
+        $motive = (Expand-Term $body $scope $expected).Term
     }
-    $rule = [Recursor]::new($plan.Family.Data, $surface.Induct)
+    $rule = [Recursor]@{ Family = $plan.Family.Data; Induct = $surface.Induct }
     $branches = @(foreach ($ctor in $ctors) {
         $index = [array]::IndexOf($surface.Names, $ctor.Ref.Data.Name)
         if ($index -lt 0) { throw "Expected branch $($ctor.Ref)" }
@@ -173,8 +160,7 @@ function Expand-Term($term, $scope, $goal = $null) {
         Let {
             $value = Expand-Term $parts[0] $scope
             $locals = Add-Local $scope $term.Data $value.Type
-            $definitions = $definitions.Clone()
-            $definitions[$term.Data] = Get-Value $value.Term
+            $definitions = Add-Local $definitions $term.Data (Get-Value $value.Term)
             $body = Expand-Term $parts[1] $locals $goal
             $core = New-Node Let $term.Data @($value.Term, $body.Term)
             $body.Type.Copy(@{ ($term.Data) = $value.Term }, $false)

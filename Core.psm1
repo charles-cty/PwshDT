@@ -16,26 +16,16 @@ class Symbol {
     [string] ToString() { return $this.Name }
 }
 
-# Only elaboration cells are assignable. A checked tree never contains one.
+# Only elaboration can assign holes. Checked terms contain none.
 class Hole {
     [object[]] $Locals
     [object] $Solution
     [bool] $General
-
-    Hole($locals, $general) {
-        $this.Locals = $locals
-        $this.General = $general
-    }
 }
 
 class Recursor {
     [Symbol] $Family
     [bool] $Induct
-
-    Recursor([Symbol] $family, [bool] $induct) {
-        $this.Family = $family
-        $this.Induct = $induct
-    }
 }
 
 # A binder holds a variable node, its domain (or let value) and its body.
@@ -56,11 +46,10 @@ class Term {
 
     [bool] Binds() { return $this.Kind -in 'Lam','Pi','Let' }
 
-    [bool] Contains([Term] $needle) {
-        if ($this -eq $needle) { return $true }
-        if ($this.Kind -eq 'Const' -and $needle.Kind -eq 'Const') { return $this.Data -eq $needle.Data }
+    [bool] Mentions([Symbol] $symbol) {
+        if ($this.Kind -eq 'Const') { return $this.Data -eq $symbol }
         foreach ($child in $this.Kids) {
-            if ($child.Contains($needle)) { return $true }
+            if ($child.Mentions($symbol)) { return $true }
         }
         return $false
     }
@@ -80,18 +69,16 @@ class Term {
             if ($seal) { throw 'Unsolved hole. Supply a type or argument.' }
         }
         if (!$this.Kids.Length) { return $this }
-        $payload = $this.Data
-        $parts = [Term[]]::new($this.Kids.Length)
-        $parts[0] = $this.Kids[0].Copy($map, $seal)
         if ($this.Binds()) {
-            $payload = [Term]::new('Var', $this.Data.Data, @())
+            $domain = $this.Kids[0].Copy($map, $seal)
+            $var = [Term]::new('Var', $this.Data.Data, @())
             $map = $map.Clone()
-            $map[$this.Data] = $payload
+            $map[$this.Data] = $var
+            $body = $this.Kids[1].Copy($map, $seal)
+            return [Term]::new($this.Kind, $var, @($domain, $body))
         }
-        for ($i = 1; $i -lt $parts.Length; $i++) {
-            $parts[$i] = $this.Kids[$i].Copy($map, $seal)
-        }
-        return [Term]::new($this.Kind, $payload, $parts)
+        $parts = foreach ($child in $this.Kids) { $child.Copy($map, $seal) }
+        return [Term]::new($this.Kind, $this.Data, $parts)
     }
 
     [Term] Open([Term] $argument) {
@@ -160,7 +147,10 @@ function New-Abstraction($kind, $binders, $body) {
     $body
 }
 
-function Get-Telescope($type) {
+function Get-Telescope($type, $arguments = $null) {
+    # Opening a telescope freshens its binders, even without parameters.
+    if ($null -ne $arguments -and !$arguments.Length) { $type = $type.Copy(@{}, $false) }
+    foreach ($argument in $arguments) { $type = $type.Open($argument) }
     $binders = @()
     while ($type.Kind -eq 'Pi') {
         $binders += @{ Variable = $type.Data; Domain = $type.Kids[0] }

@@ -80,11 +80,9 @@ function ConvertTo-Term($value) {
 
 function Get-Head($term) {
     if ($term.Kind -in 'Pi','Sort','Lam') { return $term }
-    if ($term.Kind -eq 'Const' -and $world[$term.Data].Kind -ne 'Def') { return $term }
-    if ($term.Kind -eq 'App') {
-        $app = Get-Spine $term
-        if ($app.Head.Kind -eq 'Const' -and $world[$app.Head.Data].Kind -ne 'Def') { return $term }
-    }
+    $head = $term
+    while ($head.Kind -eq 'App') { $head = $head.Kids[0] }
+    if ($head.Kind -eq 'Const' -and $world[$head.Data].Kind -ne 'Def') { return $term }
     ConvertTo-Term (Get-Value $term)
 }
 
@@ -97,8 +95,7 @@ function Compare-Value($left, $right, $solve) {
     }
     if ($left.Kind -eq $right.Kind) {
         switch ($left.Kind) {
-            Sort { if ($left.Data -eq $right.Data) { return } }
-            Const { if ($left.Data -eq $right.Data) { return } }
+            { $_ -in 'Sort','Const' } { if ($left.Data -eq $right.Data) { return } }
             { $_ -in 'Lambda','Product' } {
                 Compare-Value $left.Kids[0] $right.Kids[0] $solve
                 $x = New-Node Var $left.Data.Binder.Data

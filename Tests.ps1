@@ -172,6 +172,10 @@ Assert-Rejected 'escapes its scope' {
     let use (z T) (e (Eq T z z)) = e
     let bad = (let f = (fn (x T) (y T) => (Refl T _)) in (fn (b T) => (use b (f A B))))
 }
+Assert-Rejected 'Type mismatch' {
+    type N : Type = { Z : N }
+    let bad (x N) = (match x (returns (k Type) => N) { Z => Z })
+}
 Assert-Rejected 'Use check' { run Type }
 Assert-Rejected 'Use check' { type P : Prop = { Proof : P }; run Proof }
 Assert-Rejected 'Tests.ps1:\d+:\d+.*Unknown name' { run (missing Z) }
@@ -214,6 +218,12 @@ $more = Invoke-DT {
     run (box Z)
     run (project (box (S Z)))
 
+    # Only the inner branch needs y. The enclosing lambda must pass it on.
+    let delayed (x N) = (let y = (S x) in (fn (n N) => (match n (returns (k N) => N) {
+        Z => y
+        S j => j
+    })))
+    run (delayed 1 Z)
     let const (x N) (unused N) (y N) = x
     let shared = (const Z Z)
     run shared
@@ -225,7 +235,7 @@ $expected = @(
     "(pi (B Type) (pi (B' Type) (pi (x B) (pi (y B') B))))"
     'P', '(Type 1)', '(Type 2147483648)', '(Type 2147483648)', 'Z', 'Z'
     '(S (S (S Z)))', 'Z', '(S (S Z))', '(Pair Z (S Z))', '(Cons Z (Cons (S Z) Nil))'
-    '(Mk Z)', '(S Z)'
+    '(Mk Z)', '(S Z)', '(S (S Z))'
 )
 for ($i = 0; $i -lt $expected.Count; $i++) {
     if ($more[$i].ToString() -cne $expected[$i]) { throw "Result $i was $($more[$i])" }
