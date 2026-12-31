@@ -2,6 +2,10 @@
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
+class ProofFailure : System.Exception {
+    ProofFailure([string] $message) : base($message) {}
+}
+
 class Level {
     [string] $Op
     [object] $Left

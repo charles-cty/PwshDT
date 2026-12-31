@@ -29,9 +29,9 @@ function Undo-Search($mark) {
 }
 
 function Assert-Scope($term, $hole, $allowed) {
-    if ($term.Kind -eq 'Var' -and !$allowed[$term]) { throw "Variable $term escapes its scope" }
+    if ($term.Kind -eq 'Var' -and !$allowed[$term]) { throw [ProofFailure]::new("Variable $term escapes its scope") }
     if ($term.Kind -eq 'Meta') {
-        if ($term.Data -eq $hole.Data) { throw 'Occurs check failed' }
+        if ($term.Data -eq $hole.Data) { throw [ProofFailure]::new('Occurs check failed') }
         if ($term.Data.Depth -gt $hole.Data.Depth) { Set-Hole $term.Data Depth $hole.Data.Depth }
         # Restrict a linked hole to the common context. In particular,
         # sibling binders at the same depth are different variables.
@@ -104,10 +104,10 @@ function Expand-Reflexivity($goal) {
     if (!$goal) { throw 'rfl needs an equality goal' }
     $plan = Get-Elimination $goal
     $n = $plan.Params.Length
-    if (!$plan.Info.K -or !$n -or $plan.Info.Arity -ne $n + 1) { throw 'Expected an equality family' }
+    if (!$plan.Info.K -or !$n -or $plan.Info.Arity -ne $n + 1) { throw [ProofFailure]::new('Expected an equality family') }
     $ctor = $plan.Info.Constructors[0]
     $tel = Get-Telescope $ctor.Type
-    if ($tel.Tail.Kids[1] -ne $tel.Binders[-1].Variable) { throw 'Expected a reflexive constructor' }
+    if ($tel.Tail.Kids[1] -ne $tel.Binders[-1].Variable) { throw [ProofFailure]::new('Expected a reflexive constructor') }
     New-Application $ctor.Ref $plan.Params
 }
 
@@ -265,9 +265,10 @@ function Expand-Term($term, $scope, $goal = $null) {
             $core.Data.Small = $small
             $goal
         }
-        Rfl {
-            $core = Expand-Reflexivity $goal
-            $goal
+        Proof {
+            $result = Invoke-Proof $term.Data $scope $goal
+            $core = $result.Term
+            $result.Type
         }
         Pi {
             $domain = Expand-Term $parts[0] $scope
@@ -278,7 +279,7 @@ function Expand-Term($term, $scope, $goal = $null) {
         }
         Lam {
             $fn = if ($goal) { Get-Head $goal }
-            if ($fn -and $fn.Kind -notin 'Pi','Meta') { throw "Expected a function type, got $fn" }
+            if ($fn -and $fn.Kind -notin 'Pi','Meta') { throw [ProofFailure]::new("Expected a function type, got $fn") }
             if ($parts[0].Kind -ne 'Hole') {
                 $domain = (Expand-Term $parts[0] $scope).Term
             } elseif ($fn -and $fn.Kind -eq 'Pi') { $domain = $fn.Kids[0] }
@@ -299,7 +300,7 @@ function Expand-Term($term, $scope, $goal = $null) {
                 Resolve-Equation $fn $product
                 $fn = $product
             }
-            if ($fn.Kind -ne 'Pi') { throw "Cannot apply $($op.Term) of type $fn" }
+            if ($fn.Kind -ne 'Pi') { throw [ProofFailure]::new("Cannot apply $($op.Term) of type $fn") }
             $arg = Expand-Term $parts[1] $scope $fn.Kids[0]
             $core = New-Node App $null @($op.Term, $arg.Term)
             $fn.Open($arg.Term)
@@ -350,7 +351,7 @@ function Expand-Binding($term, $scope) {
 }
 
 # Return a candidate only. The kernel derives its type from the sealed term.
-function Expand-Core($term, $expected = $null, $scope = @{},
+function Expand-Core($term, $expected = $null, $scope = [ordered]@{},
                      [switch] $Generalize, [switch] $AsType) {
     $uses = [Collections.Generic.List[object]]::new()
     $outer = @{}

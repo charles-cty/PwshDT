@@ -394,5 +394,6 @@ Assert-Rejected 'Type mismatch' {
     let all (x N) (y N) = (Eq N Z Z)
     let bad = (Quot.lift N all N (fn x => x) (fn x y h => h))
 }
+& "$PSScriptRoot/TacticTests.ps1"
 & "$PSScriptRoot/Comparator.ps1"
 'All tests passed'

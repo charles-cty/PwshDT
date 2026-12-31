@@ -217,7 +217,7 @@ function Assert-Equal($left, $right, [switch] $Solve) {
     }
     if ($left -eq $right -or (Test-Conversion (Get-Value $left) (Get-Value $right) $Solve)) { return }
     if ($left.Kind -eq 'Var' -and $right.Kind -eq 'Var' -and $left.Data -ceq $right.Data) {
-        throw "Type mismatch. Two different binders are named $left"
+        throw [ProofFailure]::new("Type mismatch. Two different binders are named $left")
     }
-    throw "Type mismatch. Got $left, expected $right"
+    throw [ProofFailure]::new("Type mismatch. Got $left, expected $right")
 }

@@ -174,7 +174,7 @@ function Add-LevelConstraint($map, $symbol, $target, $level) {
     }
     if ($target -is [Level] -and $target.Op -eq 'param') {
         if ($map.ContainsKey($target) -and !(Test-Level $level $map[$target])) {
-            throw "Conflicting universe constraints for $symbol"
+            throw [ProofFailure]::new("Conflicting universe constraints for $symbol")
         }
         $map[$target] = $level
     }
@@ -216,10 +216,10 @@ function Select-Instance($head, $arguments, $scope, $goal) {
             $target = $domain.Kids[1].Data
             $family = New-Node Pi $domain.Data @($types[$domain.Kids[0]], (New-Hole @()))
             $level = Get-SortLevel (Get-Head (Expand-Term $arg $scope $family).Type).Kids[1]
-        } elseif ($unknown[$domain] -and $arg.Kind -notin 'Hole','Lam','Rfl') {
+        } elseif ($unknown[$domain] -and $arg.Kind -notin 'Hole','Lam','Proof') {
             $target = $unknown[$domain]
             $level = Get-Sort (Expand-Term $arg $scope).Type $scope
-        } elseif ($domain.Kind -eq 'App' -and $arg.Kind -notin 'Hole','Lam','Rfl' -and $unknown.Count) {
+        } elseif ($domain.Kind -eq 'App' -and $arg.Kind -notin 'Hole','Lam','Proof' -and $unknown.Count) {
             # For a parameter hidden inside List A, recover A's sort
             # from the matching argument of the actual family instance.
             $want = Get-Spine $domain

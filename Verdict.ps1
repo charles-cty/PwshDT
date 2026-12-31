@@ -104,7 +104,7 @@ function Get-DTVerdict {
         $stage = 'Axiom policy'
     } catch {
         $ex = $_.Exception
-        if ($stage -ne 'Spec' -and ($ex -is [IO.InvalidDataException] -or
+        if ($stage -ne 'Spec' -and ($ex -is [IO.InvalidDataException] -or $ex -is [ProofFailure] -or
             ($ex -is [Management.Automation.RuntimeException] -and $ex.WasThrownFromThrowStatement) -or
             $ex -is [ArgumentException])) { $status = 'REJECTED' }
         $reason = $ex.Message -replace '[\r\n]+',' '

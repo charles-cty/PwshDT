@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Inductive.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 . "$PSScriptRoot/Patterns.ps1"
+. "$PSScriptRoot/Tactic.ps1"
 . "$PSScriptRoot/Prelude.ps1"
 . "$PSScriptRoot/Logic.ps1"
 . "$PSScriptRoot/Verdict.ps1"
@@ -42,19 +43,19 @@ function Read-Source($block) {
 }
 
 # Keep the native AST and extents up to elaboration. Never invoke a user block.
-function Read-Commands([ScriptBlockAst] $block) {
+function Read-Commands([ScriptBlockAst] $block, [switch] $Tactic) {
     if ($block.ParamBlock -or $block.BeginBlock -or $block.ProcessBlock -or
         $block.CleanBlock -or $block.DynamicParamBlock -or $block.UsingStatements.Count -or
         !$block.EndBlock.Unnamed -or $block.EndBlock.Traps) { throw 'Expected a command block' }
-    foreach ($statement in $block.EndBlock.Statements) { Read-Words $statement }
+    foreach ($statement in $block.EndBlock.Statements) { Read-Words $statement -Tactic:$Tactic }
 }
 
-function Read-Words($pipeline) {
+function Read-Words($pipeline, [switch] $Tactic) {
     if ($pipeline -isnot [PipelineAst] -or $pipeline.PipelineElements.Count -ne 1 -or
         $pipeline.Background) { throw "Expected one command at $pipeline" }
     $command = $pipeline.PipelineElements[0]
     if ($command -isnot [CommandAst] -or $command.Redirections.Count -or
-        $command.InvocationOperator -ne 'Unknown') { throw "Unsupported command $command" }
+        ($command.InvocationOperator -ne 'Unknown' -and !($Tactic -and $command.InvocationOperator -eq 'Ampersand'))) { throw "Unsupported command $command" }
     return ,$command.CommandElements
 }
 
@@ -104,17 +105,9 @@ function Read-Abstraction($kind, $binders, $body, $names) {
 }
 
 function Read-Proof($block, $names) {
-    $steps = @(Read-Commands $block)
+    $steps = @(Read-Steps $block)
     if (!$steps.Length) { throw 'Empty proof' }
-    $binders = @(foreach ($step in @($steps | Select-Object -SkipLast 1)) {
-        if ($step.Count -ne 2 -or $step[0].Extent.Text -cne 'intro') { throw 'Expected intro name' }
-        $step[1]
-    })
-    $last = $steps[-1]
-    if ($last[0].Extent.Text -ceq 'exact' -and $last.Count -eq 2) { $body = $last[1] }
-    elseif ($last[0].Extent.Text -ceq 'rfl' -and $last.Count -eq 1) { $body = New-Node Rfl $null }
-    else { throw 'Expected exact or rfl' }
-    Read-Abstraction Lam $binders $body $names
+    New-Node Proof @{ Steps = $steps; Names = $names.Clone() }
 }
 
 function Read-Case($words, $names) {
@@ -375,7 +368,7 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
         $where = $site.Current
         $file = $where.File ?? '<script>'
         $errorInfo = $_.Exception
-        if ($errorInfo -is [Management.Automation.RuntimeException] -and $errorInfo.WasThrownFromThrowStatement) {
+        if ($errorInfo -is [ProofFailure] -or ($errorInfo -is [Management.Automation.RuntimeException] -and $errorInfo.WasThrownFromThrowStatement)) {
             throw [IO.InvalidDataException]::new("${file}:$($where.StartLineNumber):$($where.StartColumnNumber)  $($errorInfo.Message)")
         }
         throw $_

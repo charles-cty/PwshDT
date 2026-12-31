@@ -59,7 +59,7 @@ function Get-TermType($term, $scope, $erase = $null) {
         }
         App {
             $fn = Get-Head (Get-TermType $parts[0] $scope $erase)
-            if ($fn.Kind -ne 'Pi') { throw "Cannot apply $($parts[0]) of type $fn" }
+            if ($fn.Kind -ne 'Pi') { throw [ProofFailure]::new("Cannot apply $($parts[0]) of type $fn") }
             Assert-Equal (Get-TermType $parts[1] $scope $erase) $fn.Kids[0]
             $fn.Open($parts[1])
         }
@@ -81,7 +81,7 @@ function Get-TermType($term, $scope, $erase = $null) {
                 $level = Get-MotiveLevel $motives[$i] $case $scope
                 if ($level -and !$case.Info.Sort -and $case.Info.Constructors.Length -and
                     (!$case.Info.Singleton -or $count -gt 1)) {
-                    throw 'Cannot eliminate this proposition into data'
+                    throw [ProofFailure]::new('Cannot eliminate this proposition into data')
                 }
                 if ($i -and $computes -ne [bool]$level) { throw 'Incompatible computational motives' }
                 $computes = [bool]$level
@@ -261,10 +261,10 @@ function Get-Elimination($type) {
     $type = Get-Head $type
     $app = Get-Spine $type
     $family = $app.Head
-    if ($family.Kind -ne 'Const') { throw "Cannot eliminate $type" }
+    if ($family.Kind -ne 'Const') { throw [ProofFailure]::new("Cannot eliminate $type") }
     $info = $world[$family.Data]
     if ($info.Kind -ne 'Family' -or $null -eq $info.Constructors -or $info.Arity -ne $app.Arguments.Length) {
-        throw "Cannot eliminate $type"
+        throw [ProofFailure]::new("Cannot eliminate $type")
     }
     $params = @($app.Arguments | Select-Object -First $info.Parameters.Length)
     $plan = Get-Case $family $params
