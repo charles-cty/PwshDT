@@ -207,6 +207,13 @@ $more = Invoke-DT {
     run (0,1)
     run @(0,1)
 
+    # Lower the same polymorphic function at a proposition and at data.
+    type Box : Type = { Mk (p P) (n N) : Box }
+    let box (x N) : Box = (let p = (id H) in (Mk p (id x)))
+    let project (b Box) : N = (match b { Mk h n => n })
+    run (box Z)
+    run (project (box (S Z)))
+
     let const (x N) (unused N) (y N) = x
     let shared = (const Z Z)
     run shared
@@ -218,6 +225,7 @@ $expected = @(
     "(pi (B Type) (pi (B' Type) (pi (x B) (pi (y B') B))))"
     'P', '(Type 1)', '(Type 2147483648)', '(Type 2147483648)', 'Z', 'Z'
     '(S (S (S Z)))', 'Z', '(S (S Z))', '(Pair Z (S Z))', '(Cons Z (Cons (S Z) Nil))'
+    '(Mk Z)', '(S Z)'
 )
 for ($i = 0; $i -lt $expected.Count; $i++) {
     if ($more[$i].ToString() -cne $expected[$i]) { throw "Result $i was $($more[$i])" }

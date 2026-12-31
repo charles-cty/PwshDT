@@ -22,9 +22,25 @@ function Get-Sort($term, $scope) {
     Get-SortLevel (Get-TermType $term $scope)
 }
 
-function Get-TermType($term, $scope) {
+# A type or proof has no runtime value. Look up a family's sort directly
+# so classifying Vec A n never checks the index n again.
+function Test-Logical($type, $scope) {
+    $head = Get-Head $type
+    while ($head.Kind -eq 'Pi') {
+        $scope = Add-Local $scope $head.Data $head.Kids[0]
+        $head = Get-Head $head.Kids[1]
+    }
+    if ($head.Kind -eq 'Sort') { return $true }
+    $root = (Get-Spine $head).Head
+    if ($root.Kind -eq 'Const') { return $world[$root.Data].Sort -eq 0 }
+    (Get-Sort $head $scope) -eq 0
+}
+
+# Optional output for one sealed tree. Never use it to skip a check.
+# The tree has fresh binders. Shared leaves are constants or their bound variables.
+function Get-TermType($term, $scope, $erase = $null) {
     $parts = $term.Kids
-    switch ($term.Kind) {
+    $actual = switch ($term.Kind) {
         Var {
             if (!$scope[$term]) { throw "Unbound variable $term" }
             $scope[$term]
@@ -40,26 +56,26 @@ function Get-TermType($term, $scope) {
         { $_ -in 'Lam','Pi' } {
             $domain = Get-Sort $parts[0] $scope
             $locals = Add-Local $scope $term.Data $parts[0]
-            $body = Get-TermType $parts[1] $locals
+            $body = Get-TermType $parts[1] $locals $erase
             if ($term.Kind -eq 'Lam') { New-Node Pi $term.Data @($parts[0], $body) }
             else { Get-ProductSort $domain (Get-SortLevel $body) }
         }
         App {
-            $fn = Get-Head (Get-TermType $parts[0] $scope)
+            $fn = Get-Head (Get-TermType $parts[0] $scope $erase)
             if ($fn.Kind -ne 'Pi') { throw "Cannot apply $($parts[0]) of type $fn" }
-            Assert-Equal (Get-TermType $parts[1] $scope) $fn.Kids[0]
+            Assert-Equal (Get-TermType $parts[1] $scope $erase) $fn.Kids[0]
             $fn.Open($parts[1])
         }
         Let {
-            $type = Get-TermType $parts[0] $scope
+            $type = Get-TermType $parts[0] $scope $erase
             $locals = Add-Local $scope $term.Data $type
             $definitions = $definitions.Clone()
             $definitions[$term.Data] = Get-Value $parts[0]
-            $result = Get-TermType $parts[1] $locals
+            $result = Get-TermType $parts[1] $locals $erase
             $result.Copy(@{ ($term.Data) = $parts[0] }, $false)
         }
         Elim {
-            $plan = Get-Elimination (Get-TermType $parts[0] $scope)
+            $plan = Get-Elimination (Get-TermType $parts[0] $scope $erase)
             $ctors = $plan.Info.Constructors
             if ($term.Data.Family -ne $plan.Family.Data -or $parts.Length -ne 2 + $ctors.Length) {
                 throw 'Invalid eliminator'
@@ -73,12 +89,14 @@ function Get-TermType($term, $scope) {
             Assert-Elimination $plan (Get-SortLevel $type)
             foreach ($ctor in $ctors) {
                 $goal = Get-BranchType $ctor $plan.Params $parts[1] $term.Data.Induct
-                Assert-Equal (Get-TermType $parts[2 + $ctor.Tag] $scope) $goal
+                Assert-Equal (Get-TermType $parts[2 + $ctor.Tag] $scope $erase) $goal
             }
             Get-MotiveResult $parts[1] $plan.Params.Length $plan.Type $parts[0]
         }
         default { throw "Invalid Core node $($term.Kind)" }
     }
+    if ($null -ne $erase -and (Test-Logical $actual $scope)) { $erase[$term] = $true }
+    $actual
 }
 
 function New-Family($name, $signature, $offset) {

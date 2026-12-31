@@ -1,17 +1,7 @@
 # Erase only after checking. Keep a null argument slot for erased inputs:
 # a polymorphic callee must have the same arity at every instantiation.
-function Test-Erased($type, $scope) {
-    $head = Get-Head $type
-    while ($head.Kind -eq 'Pi') {
-        $scope = Add-Local $scope $head.Data $head.Kids[0]
-        $head = Get-Head $head.Kids[1]
-    }
-    $head.Kind -eq 'Sort' -or (Get-Sort $head $scope) -eq 0
-}
-
-function ConvertTo-Runtime($term, $scope, $type = $null) {
-    $type ??= Get-TermType $term $scope
-    if (Test-Erased $type $scope) { return $erased }
+function ConvertTo-Runtime($term, $erase) {
+    if ($erase[$term]) { return $erased }
     $parts = $term.Kids
     switch ($term.Kind) {
         Var { $term }
@@ -20,7 +10,7 @@ function ConvertTo-Runtime($term, $scope, $type = $null) {
             if (!$code[$sym]) {
                 $decl = $world[$sym]
                 if ($decl.Kind -eq 'Def') {
-                    $code[$sym] = ConvertTo-Runtime $decl.Body @{} $decl.Type
+                    $code[$sym] = ConvertTo-Runtime $decl.Body $decl.Erase
                 } else {
                     $binders = (Get-Telescope $decl.Type).Binders
                     $fields = @(foreach ($field in ($binders | Select-Object -Skip $decl.Offset)) {
@@ -33,34 +23,24 @@ function ConvertTo-Runtime($term, $scope, $type = $null) {
             $term
         }
         Lam {
-            $locals = Add-Local $scope $term.Data $parts[0]
-            $body = ConvertTo-Runtime $parts[1] $locals
+            $body = ConvertTo-Runtime $parts[1] $erase
             New-Node Lam $term.Data @($erased, $body)
         }
-        Let {
-            $domain = Get-TermType $parts[0] $scope
-            $value = ConvertTo-Runtime $parts[0] $scope $domain
-            $locals = Add-Local $scope $term.Data $domain
-            $definitions = $definitions.Clone()
-            $definitions[$term.Data] = Get-Value $parts[0]
-            $body = ConvertTo-Runtime $parts[1] $locals
-            New-Node Let $term.Data @($value, $body)
-        }
-        App {
-            $fn = ConvertTo-Runtime $parts[0] $scope
-            $arg = ConvertTo-Runtime $parts[1] $scope
-            New-Node App $null @($fn, $arg)
+        { $_ -in 'Let','App' } {
+            $first = ConvertTo-Runtime $parts[0] $erase
+            $second = ConvertTo-Runtime $parts[1] $erase
+            New-Node $term.Kind $term.Data @($first, $second)
         }
         Elim {
             $family = $world[$term.Data.Family]
             if (!$family.Sort) {
                 # Only empty and fieldless singleton proofs can eliminate into data.
                 if (!$family.Constructors.Length) { return New-Node Unreachable $null }
-                return ConvertTo-Runtime $parts[2] $scope
+                return ConvertTo-Runtime $parts[2] $erase
             }
-            $major = ConvertTo-Runtime $parts[0] $scope
+            $major = ConvertTo-Runtime $parts[0] $erase
             $branches = @(foreach ($branch in ($parts | Select-Object -Skip 2)) {
-                ConvertTo-Runtime $branch $scope
+                ConvertTo-Runtime $branch $erase
             })
             New-Node Elim $term.Data (@($major, $erased) + $branches)
         }

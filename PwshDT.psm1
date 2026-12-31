@@ -279,10 +279,10 @@ function Invoke-DT([scriptblock] $Program) {
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
         $command, $name = $line[0].Extent.Text, $line[1]
         if ($command -cin 'check','run' -and $line.Count -eq 2) {
-            $checked = Get-Checked (Read-Expression $name $names -Explicit)
+            $checked = Get-Checked (Read-Expression $name $names -Explicit) -Run:($command -ceq 'run')
             if ($command -ceq 'check') { $entries.Add((Get-Head $checked.Type).ToString()) }
             else {
-                $runtime = ConvertTo-Runtime $checked.Term @{} $checked.Type
+                $runtime = ConvertTo-Runtime $checked.Term $checked.Erase
                 if ($runtime -eq $erased) { throw 'Use check for a type or proof' }
                 $entries.Add($runtime)
             }
@@ -315,6 +315,7 @@ function Invoke-DT([scriptblock] $Program) {
             Kind = 'Def'
             Type = $goal ?? $checked.Type
             Body = $checked.Term
+            Erase = $checked.Erase
             Implicit = $checked.Implicit
         })
         $names.Add($name, (New-Node Const $symbol))

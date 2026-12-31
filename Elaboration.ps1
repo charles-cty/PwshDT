@@ -211,11 +211,11 @@ function Get-Instance($use, $outer, $map) {
     # instance. Only the checked specialization enters the environment.
     $instance = Get-Checked $templates[$use.Ref.Data] -Generalize -Levels $levels
     $sym = [Symbol]::new($use.Ref.Data.Name, $levels)
-    $world.Add($sym, @{ Kind = 'Def'; Type = $instance.Type; Body = $instance.Term })
+    $world.Add($sym, @{ Kind = 'Def'; Type = $instance.Type; Body = $instance.Term; Erase = $instance.Erase })
     New-Node Const $sym
 }
 
-function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{}, $Levels = @()) {
+function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{}, $Levels = @(), [switch] $Run) {
     $uses = [Collections.Generic.List[object]]::new()
     $expanded = Expand-Term $term $scope $expected
     $body = $expanded.Term
@@ -234,7 +234,8 @@ function Get-Checked($term, $expected = $null, [switch] $Generalize, $scope = @{
     $map = @{}
     foreach ($use in $uses) { $map[$use.Ref] = Get-Instance $use $outer $map }
     $core = $body.Copy($map, $true)
-    $type = Get-TermType $core $scope
+    $erase = if ($Run -or $Generalize) { @{} }
+    $type = Get-TermType $core $scope $erase
     if ($expected) { Assert-Equal $type $expected }
-    @{ Term = $core; Type = $type; Implicit = $outer.Count }
+    @{ Term = $core; Type = $type; Implicit = $outer.Count; Erase = $erase }
 }
