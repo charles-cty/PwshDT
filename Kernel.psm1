@@ -279,6 +279,7 @@ function Get-CaseType($term, $scope, $expected) {
         throw "Cannot eliminate $type"
     }
     $ctors = $info.Constructors
+    $term.Data.Constructors = $ctors
     if ($parts.Length -ne 2 + $ctors.Length) { throw "Incomplete branches for $family" }
     $params = @($app.Arguments | Select-Object -First $info.Offset)
     $indices = (Get-Specialization $family.Type $params).Binders
