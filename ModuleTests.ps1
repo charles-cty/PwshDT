@@ -15,7 +15,7 @@ try {
     }
     $null = Export-DTModule Double $lib -ModulePath $dir {
         use Arithmetic
-        let twice (n N) = (add n n)
+        let twice (n N) = (identity (add n n))
         let plusTwo = (add 2)
         let example (P Prop) : (arr P P) = { finish }
     }
@@ -38,7 +38,10 @@ try {
             run twice
         }
         if ($results[-1].Method.DeclaringType.Assembly.GetName().Name -cne 'Double') { throw 'Recompiled twice' }
-        if (!$results[-1].Method.Module.Assembly.IsCollectible) { throw 'Pinned DLL' }
+        $program = $results[-1].Method.DeclaringType
+        if ($program.GetField('fast.in.add').FieldType -ne [Func[object,object,object]]) { throw 'Curried import' }
+        if ($program.GetField('fast.in.identity').FieldType -ne [Func[object,object]]) { throw 'Unerased import' }
+        if (!$program.Assembly.IsCollectible) { throw 'Pinned DLL' }
         if ($results[0].GetType().Assembly.GetName().Name -ne 'PwshDT.Linked') { throw 'DLL owns data' }
         $results[0..2] -join ' '
     }

@@ -74,12 +74,19 @@ $values = Invoke-DT {
         Z => acc
         S k => (let y = x in (apply (fn a => (last k a)) y))
     })
-    run (root (build Z))
-    run (last (build Z) Z)
-    run (build Z)
+    let both (x N) (y N) = (match x { Z => y; S k => x })
+    let guarded (n N) (p N) : N = (fold n {
+        Z => Z
+        S k ih => (match p { Z => ih; S j => (both ih ih) })
+    })
+    let deep = (build Z)
+    run (root deep)
+    run (last deep Z)
+    run (guarded deep Z)
+    run deep
 }
-if (($values[0..1] -join ' ') -cne 'Z (S Z)') { throw 'Incorrect tail recursion' }
-if ($values[2].ToString().Length -ne 4 * 262144 + 1) { throw 'Incomplete deep output' }
+if (($values[0..2] -join ' ') -cne 'Z (S Z) Z') { throw 'Incorrect tail recursion' }
+if ($values[3].ToString().Length -ne 4 * 262144 + 1) { throw 'Incomplete deep output' }
 
 # Construct and inspect a shared node on a CLR worker with no runspace.
 $zero, $step = Invoke-DT {
@@ -117,8 +124,25 @@ if (($values -join ' ') -cne ($expected -join ' ')) { throw "Wrong prelude resul
 # Inlining both occurrences of ih would take 2^32 recursive calls.
 $shared = Invoke-DT {
     use Prelude
-    let first (x Nat) (y Nat) = x
-    let copy (x Nat) = (fold x { Z => Z; S k ih => (S (first ih ih)) })
+    let both (x Nat) (y Nat) = (match x { Z => y; S k => x })
+    let copy (x Nat) = (fold x { Z => Z; S k ih => (S (both ih ih)) })
     run (copy 32)
 }
 if ($shared.ToString().Length -ne 129) { throw 'Wrong shared fold' }
+
+# A proof can occur between live arguments and in a recursive telescope.
+$sum, $one, $nil, $empty, $make = Invoke-DT {
+    use Prelude
+    type P : Prop = { H : P }
+    let rec move (n Nat) (p P) (m Nat) : Nat = (match n { Z => m; S k => (move k p (S m)) })
+    let pass (A Type) (x A) (p P) (y Nat) = x
+    let take (f (arr P Nat Nat)) = (f H Z)
+    run (move 3 H 1)
+    run (take (pass Nat 1))
+    run (& (explicit Nil) Nat)
+    run (& (explicit Nil) Bool)
+    run (fn (n Nat) => (let a = (S n) in (fn (m Nat) => m)))
+}
+if ("$sum $one" -cne '(S (S (S (S Z)))) (S Z)') { throw 'Incorrect calling convention' }
+if (![object]::ReferenceEquals($nil, $empty)) { throw 'Repeated empty constructor' }
+if (![object]::ReferenceEquals($make.Invoke($one), $make.Invoke($sum))) { throw 'Repeated closed function' }

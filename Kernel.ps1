@@ -52,6 +52,7 @@ function Get-TermType($term, $scope, $erase = $null) {
         }
         { $_ -in 'Lam','Pi' } {
             $domain = Get-Sort $parts[0] $scope
+            if ($null -ne $erase -and (Test-Logical $parts[0] $scope)) { $erase[$term.Data] = $true }
             $locals = Add-Local $scope $term.Data $parts[0]
             $body = Get-TermType $parts[1] $locals $erase
             if ($term.Kind -eq 'Lam') { New-Node Pi $term.Data @($parts[0], $body) }
@@ -332,7 +333,24 @@ function Get-BranchCode($plan, $term, $scope, $erase) {
         }
         @{ Tag = $ctor.Number; Slots = $slots; Arm = $plan.Arms[$ctor.Number]; Arguments = $argsAt }
     })
-    @{ Major = $major; Self = $self; Branches = $branches }
+    # A fully applied fold can pass the motive's function arguments
+    # directly. Only erase domains fixed by the motive for every child.
+    $erased = @()
+    if ($plan.Cases.Length -eq 1) {
+        $motive = $term.Kids[1]
+        while ($motive.Kind -eq 'Lam') {
+            $scope = Add-Local $scope $motive.Data $motive.Kids[0]
+            $motive = $motive.Kids[1]
+        }
+        $i = 0
+        while ($motive.Kind -eq 'Pi') {
+            if (Test-Logical $motive.Kids[0] $scope) { $erased += $i }
+            $scope = Add-Local $scope $motive.Data $motive.Kids[0]
+            $motive = $motive.Kids[1]
+            $i++
+        }
+    }
+    @{ Major = $major; Self = $self; Branches = $branches; Erased = $erased }
 }
 
 # Follow exactly the live operands of the emitted program. In particular,

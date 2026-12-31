@@ -7,138 +7,21 @@ using module ./Core.psm1
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-# Keep JIT values in a shared assembly. A result held at the prompt must
-# not keep the program, its code and all its globals alive.
-$valueTypes = @{}
-function Get-ValueType([type] $base) {
-    if ($valueTypes[$base]) { return $valueTypes[$base] }
-    $name = [AssemblyName]::new($base -eq [object] ? 'PwshDT.Runtime' : 'PwshDT.Linked')
-    $module = [AssemblyBuilder]::DefineDynamicAssembly($name, 'RunAndCollect').DefineDynamicModule('Data')
-    $value = $module.DefineType('DtValue', 'Public,Sealed', $base)
-    $types = [type[]]@([int], [string], [object[]])
-    $ctor = $value.DefineConstructor('Public', 'Standard', $types)
-    $il = $ctor.GetILGenerator()
-    $il.Emit([OpCodes]::Ldarg_0)
-    if ($base -ne [object]) {
-        $il.Emit([OpCodes]::Ldarg_1)
-        $il.Emit([OpCodes]::Ldarg_2)
-        $il.Emit([OpCodes]::Ldarg_3)
-    }
-    $il.Emit([OpCodes]::Call, $base.GetConstructors()[0])
-    $fields = @{}
-    $names = 'Tag','Name','Fields'
-    for ($i = 0; $i -lt $names.Count; $i++) {
-        $name = $names[$i]
-        $fields[$name] = $value.DefineField($name, $types[$i], 'Public,InitOnly')
-        $il.Emit([OpCodes]::Ldarg_0)
-        $il.Emit([OpCodes]::Ldarg_S, [byte]($i + 1))
-        $il.Emit([OpCodes]::Stfld, $fields[$name])
-    }
-    $il.Emit([OpCodes]::Ret)
-    $il = $value.DefineMethod('Pack', 'Public,Static', [object], $types).GetILGenerator()
-    $il.Emit([OpCodes]::Ldarg_0)
-    $il.Emit([OpCodes]::Ldarg_1)
-    $il.Emit([OpCodes]::Ldarg_2)
-    $il.Emit([OpCodes]::Newobj, $ctor)
-    $il.Emit([OpCodes]::Ret)
-    Add-ValueDisplay $value $fields
-    $node = $value.CreateType()
-    $valueTypes[$base] = $node
-    $node
-}
-
-# Emit an iterative preorder printer. Each node leaves its children and
-# closing parenthesis on the stack, in reverse order. Nulls are erased.
-function Add-ValueDisplay($value, $fields) {
-    $show = $value.DefineMethod('ToString', 'Public,Virtual', [string], [type[]]@())
-    $il = $show.GetILGenerator()
-    $stack = [Collections.Generic.Stack[object]]
-    $push = $stack.GetMethod('Push')
-    $pop = $stack.GetMethod('Pop')
-    $append = [Text.StringBuilder].GetMethod('Append', [type[]]@([object]))
-    $pending = $il.DeclareLocal($stack)
-    $item = $il.DeclareLocal([object])
-    $node = $il.DeclareLocal($value)
-    $kids = $il.DeclareLocal([object[]])
-    $index = $il.DeclareLocal([int])
-    $visit = $il.DefineLabel()
-    $write = $il.DefineLabel()
-    $child = $il.DefineLabel()
-    $name = $il.DefineLabel()
-
-    # Keep the builder on the evaluation stack throughout the loop.
-    $il.Emit([OpCodes]::Newobj, [Text.StringBuilder].GetConstructor([type[]]@()))
-    $il.Emit([OpCodes]::Newobj, $stack.GetConstructor([type[]]@()))
-    $il.Emit([OpCodes]::Stloc, $pending)
-    $il.Emit([OpCodes]::Ldloc, $pending)
-    $il.Emit([OpCodes]::Ldarg_0)
-    $il.Emit([OpCodes]::Callvirt, $push)
-    $il.MarkLabel($visit)
-    $il.Emit([OpCodes]::Ldloc, $pending)
-    $il.Emit([OpCodes]::Callvirt, $pop)
-    $il.Emit([OpCodes]::Stloc, $item)
-    $il.Emit([OpCodes]::Ldloc, $item)
-    $il.Emit([OpCodes]::Isinst, $value)
-    $il.Emit([OpCodes]::Stloc, $node)
-    $il.Emit([OpCodes]::Ldloc, $node)
-    $il.Emit([OpCodes]::Brfalse, $write)
-
-    $il.Emit([OpCodes]::Ldloc, $node)
-    $il.Emit([OpCodes]::Ldfld, $fields.Fields)
-    $il.Emit([OpCodes]::Call, [Linq.Enumerable].GetMethod('OfType').MakeGenericMethod([object]))
-    $il.Emit([OpCodes]::Call, [Linq.Enumerable].GetMethod('ToArray').MakeGenericMethod([object]))
-    $il.Emit([OpCodes]::Stloc, $kids)
-    $il.Emit([OpCodes]::Ldloc, $kids)
-    $il.Emit([OpCodes]::Ldlen)
-    $il.Emit([OpCodes]::Conv_I4)
-    $il.Emit([OpCodes]::Stloc, $index)
-    $il.Emit([OpCodes]::Ldloc, $index)
-    $il.Emit([OpCodes]::Brfalse, $name)
-    $il.Emit([OpCodes]::Ldstr, '(')
-    $il.Emit([OpCodes]::Callvirt, $append)
-    $il.Emit([OpCodes]::Ldloc, $pending)
-    $il.Emit([OpCodes]::Ldstr, ')')
-    $il.Emit([OpCodes]::Callvirt, $push)
-    $il.MarkLabel($child)
-    $il.Emit([OpCodes]::Ldloc, $pending)
-    $il.Emit([OpCodes]::Ldloc, $kids)
-    $il.Emit([OpCodes]::Ldloc, $index)
-    $il.Emit([OpCodes]::Ldc_I4_1)
-    $il.Emit([OpCodes]::Sub)
-    $il.Emit([OpCodes]::Dup)
-    $il.Emit([OpCodes]::Stloc, $index)
-    $il.Emit([OpCodes]::Ldelem_Ref)
-    $il.Emit([OpCodes]::Callvirt, $push)
-    $il.Emit([OpCodes]::Ldloc, $pending)
-    $il.Emit([OpCodes]::Ldstr, ' ')
-    $il.Emit([OpCodes]::Callvirt, $push)
-    $il.Emit([OpCodes]::Ldloc, $index)
-    $il.Emit([OpCodes]::Brtrue, $child)
-
-    $il.MarkLabel($name)
-    $il.Emit([OpCodes]::Ldloc, $node)
-    $il.Emit([OpCodes]::Ldfld, $fields.Name)
-    $il.Emit([OpCodes]::Stloc, $item)
-    $il.MarkLabel($write)
-    $il.Emit([OpCodes]::Ldloc, $item)
-    $il.Emit([OpCodes]::Callvirt, $append)
-    $il.Emit([OpCodes]::Ldloc, $pending)
-    $il.Emit([OpCodes]::Callvirt, $stack.GetProperty('Count').GetMethod)
-    $il.Emit([OpCodes]::Brtrue, $visit)
-    $il.Emit([OpCodes]::Callvirt, [object].GetMethod('ToString'))
-    $il.Emit([OpCodes]::Ret)
-}
+. "$PSScriptRoot/Runtime.ps1"
 
 # Count uses along one execution path. Mutually exclusive arms can
 # each keep a single tail call without forcing the child on entry.
 function Get-Uses($term, $var, $erase) {
     if ($erase[$term] -is [bool]) { return 0 }
     if ($term -eq $var) { return 1 }
+    if ($term.Kind -eq 'Lam') { return Get-Uses $term.Kids[1] $var $erase }
     if ($term.Kind -eq 'Elim') {
         $layout = $erase[$term]
         $most = 0
         foreach ($branch in $layout.Branches) {
-            $most = [Math]::Max($most, (Get-Uses $branch.Arm $var $erase))
+            $uses = Get-Uses $branch.Arm $var $erase
+            foreach ($arg in $branch.Arguments) { $uses += Get-Uses $arg $var $erase }
+            $most = [Math]::Max($most, $uses)
         }
         return $most + (Get-Uses $layout.Major $var $erase)
     }
@@ -147,13 +30,38 @@ function Get-Uses($term, $var, $erase) {
     $count
 }
 
-# Each lambda is a static method (environment, argument) -> object.
-# A closed delegate supplies its first argument. The JIT sees only IL.
+# Immediate lambda applications become lets. Branch fields and induction
+# hypotheses are aliases instead, to keep a final call in tail position.
+function Set-Arguments($body, $operands, $erase, $aliases = $null) {
+    $bindings = @()
+    foreach ($arg in $operands) {
+        if ($body.Kind -ne 'Lam') {
+            $body = New-Application $body $arg
+            continue
+        }
+        $var = $body.Data
+        $body = $body.Kids[1]
+        if ($erase[$var]) { continue }
+        if ($null -ne $aliases) { $aliases[$var] = $arg }
+        else {
+            if ($erase[$arg] -is [bool]) { $arg = New-Node Null $null }
+            $bindings += @{ Variable = $var; Domain = $arg }
+        }
+    }
+    New-Abstraction Let $bindings $body
+}
+
+# Saturated calls use static methods. Escaping functions keep the
+# curried delegate interface, with the environment bound to slot zero.
 class Emitter {
     [TypeBuilder] $Program
     [hashtable] $Globals = @{}
+    [hashtable] $Workers = @{}
     [int] $Serial
     [type] $Closure = [Func[object,object]]
+    [type] $Binary = [Func[object,object,object]]
+    [MethodBuilder] $Curry
+    [MethodBuilder] $InvokePair
 
     [hashtable] $World
     [ILGenerator] $Init
@@ -190,14 +98,16 @@ class Emitter {
         }
     }
 
-    # Emit the body first. Each free variable gets a slot on first use.
-    # Loading those slots in the caller also handles nested captures.
-    # Locals maps each binder to a local, the argument (-1), or a capture (0 and up).
-    [MethodBuilder] Compile([Term] $term, $erase, $caller) {
-        $parameters = [type[]]@()
-        if ($caller) { $parameters = [type[]]@([object[]], [object]) }
+    # Static workers take their live arguments together. A nested method
+    # also receives an environment in slot zero. Negative locations encode
+    # method arguments, nonnegative ones index the captured values.
+    [MethodBuilder] Compile([Term] $term, $erase, $caller, [Term[]] $vars) {
+        $fold = $caller -and $term.Kind -eq 'Elim' -and $vars[0] -eq $erase[$term].Self
+        $live = $vars.Where({ $_.Kind -eq 'Var' })
+        $types = @([object]) * $live.Count
+        if ($caller) { $types = @([object[]]) + $types }
         $this.Serial++
-        $method = $this.Program.DefineMethod("term$($this.Serial)", 'Public,Static', [object], $parameters)
+        $method = $this.Program.DefineMethod("term$($this.Serial)", 'Public,Static', [object], [type[]]$types)
         $frame = @{
             IL = $method.GetILGenerator()
             Erase = $erase
@@ -205,52 +115,110 @@ class Emitter {
             Free = [Collections.Generic.List[Term]]::new()
             Inline = if ($caller) { $caller.Inline.Clone() } else { @{} }
         }
-        if ($caller -and $term.Kind -eq 'Elim') {
-            $this.Branches($method, $term, $frame)
+        $slot = $caller ? -2 : -1
+        foreach ($var in $live) { $frame.Locals[$var] = $slot-- }
+        if ($fold) {
+            $this.Branches($method, $term, $frame, $vars)
         } else {
-            if ($caller) {
-                $frame.Locals[$term.Data] = -1
-                $term = $term.Kids[1]
-            }
             $this.Emit($frame, $term, $true)
             $frame.IL.Emit([OpCodes]::Ret)
         }
         if ($frame.Free.Count) {
             if (!$caller) { throw 'Free variable in closed term' }
             $this.Vector($caller, $frame.Free)
-        } elseif ($caller) { $caller.IL.Emit([OpCodes]::Ldnull) }
+        }
+        if ($caller) { $caller.Captured = $frame.Free.Count }
         return $method
     }
 
-    # Referenced declarations form a DAG. Emit dependencies first so the
-    # type initializer constructs each global value exactly once.
-    [FieldBuilder] Global([Symbol] $sym) {
-        if ($this.Globals[$sym]) { return $this.Globals[$sym] }
-        $decl = $this.World[$sym]
-        if ($decl['Runtime']) {
-            $slot = $this.Program.DefineField("in.$sym", [object], 'Public,Static')
-            $this.Globals[$sym] = $slot
-            return $slot
+    [FieldBuilder] Store([string] $name) {
+        $field = $this.Program.DefineField($name, [object], 'Private,Static')
+        $this.Init.Emit([OpCodes]::Stsfld, $field)
+        return $field
+    }
+
+    # A direct call uses the definition's mask. An argument that happens
+    # to be a proof at one instantiation can still occupy a generic slot.
+    [void] Define([Symbol] $sym) {
+        if ($this.Globals[$sym] -or $this.Workers[$sym]) { return }
+        # Positive universe instances preserve the imported layout.
+        # A Prop instance can erase additional fields, so lower it locally.
+        if ($sym -ne $sym.Origin -and $this.World[$sym.Origin]['Runtime'] -and
+            !$sym.Levels.Where({ $_ -is [Level] -or !$_ }, 'First').Count) {
+            $this.Define($sym.Origin)
+            $this.Globals[$sym] = $this.Globals[$sym.Origin]
+            $this.Workers[$sym] = $this.Workers[$sym.Origin]
+            return
         }
+        $decl = $this.World[$sym]
+        $fast = $null
+        if ($decl['Runtime']) {
+            $this.Globals[$sym] = $this.Program.DefineField("in.$sym", [object], 'Public,Static')
+            $fast = $decl.Runtime.DeclaringType.GetField("fast.$sym")
+            if (!$fast) { return }
+        }
+        $erase = @{}
         if ($decl.Kind -eq 'Ctor') {
+            $binders = $decl.Binders
             $fields = @(for ($i = 0; $i -lt $decl.Fields.Length; $i++) {
-                if ($decl.Fields[$i] -ge 0) { $decl.Binders[$decl.Offset + $i].Variable }
+                if ($decl.Fields[$i] -ge 0) { $binders[$decl.Offset + $i].Variable }
             })
-            $body = New-Abstraction Lam $decl.Binders (New-Node Pack $decl $fields)
-            $method = $this.Compile($body, @{}, $null)
+            $body = New-Node Pack $decl $fields
+            $live = $fields
         } elseif ($decl.Kind -in 'Quot.mk','Quot.lift') {
-            # Represent a quotient by its representative. The kernel
-            # has already checked that the lifted function respects r.
             $binders = (Get-Telescope $decl.Type).Binders
             $body = $binders[-1].Variable
-            if ($decl.Kind -eq 'Quot.lift') { $body = New-Application $binders[3].Variable $body }
-            $method = $this.Compile((New-Abstraction Lam $binders $body), @{}, $null)
-        } else { $method = $this.Compile($decl.Body, $decl.Erase, $null) }
-        $field = $this.Program.DefineField($method.Name, [object], 'Public,Static')
+            $live = @($body)
+            if ($decl.Kind -eq 'Quot.lift') {
+                $live = @($binders[3].Variable, $body)
+                $body = New-Application $binders[3].Variable $body
+            }
+        } else {
+            $erase = $decl.Erase
+            $body = $decl.Body
+            $binders = @(while ($body.Kind -eq 'Lam') {
+                @{ Variable = $body.Data; Domain = $body.Kids[0] }
+                $body = $body.Kids[1]
+            })
+            $live = @($binders.ForEach('Variable').Where({ !$erase[$_] -and (Get-Uses $body $_ $erase) }))
+        }
+        $params = @($binders.ForEach('Variable'))
+        $keep = @(foreach ($var in $live) { [array]::IndexOf($params, $var) })
+        $worker = @{ Arity = $binders.Length; Keep = $keep; Params = $params; Binders = $binders }
+        if ($decl['Runtime']) {
+            $worker.Import = $this.Program.DefineField("fast.in.$sym", $fast.FieldType, 'Public,Static')
+            $worker.Method = $fast.FieldType.GetMethod('Invoke')
+            $this.Workers[$sym] = $worker
+            return
+        }
+        $method = $this.Compile($body, $erase, $null, $live)
+        if (!$binders.Length) {
+            $this.Init.Emit([OpCodes]::Call, $method)
+            $this.Globals[$sym] = $this.Store($method.Name)
+            return
+        }
+        $worker.Method = $method
+        $this.Workers[$sym] = $worker
+        if ($decl.Kind -eq 'Ctor' -and !$live.Length) {
+            $this.Init.Emit([OpCodes]::Call, $method)
+            $worker.Value = $this.Store($method.Name)
+        }
+    }
+
+    # Build a curried wrapper only if a function escapes or is exported.
+    [FieldBuilder] Global([Symbol] $sym) {
+        $this.Define($sym)
+        if ($this.Globals[$sym]) { return $this.Globals[$sym] }
+        $worker = $this.Workers[$sym]
+        $call = New-Application (New-Node Direct $worker) $worker.Params
+        $mask = @{}
+        for ($i = 0; $i -lt $worker.Arity; $i++) {
+            if ($i -notin $worker.Keep) { $mask[$worker.Params[$i]] = $true }
+        }
+        $method = $this.Compile((New-Abstraction Lam $worker.Binders $call), $mask, $null, @())
         $this.Init.Emit([OpCodes]::Call, $method)
-        $this.Init.Emit([OpCodes]::Stsfld, $field)
-        $this.Globals[$sym] = $field
-        return $field
+        $this.Globals[$sym] = $this.Store($method.Name)
+        return $this.Globals[$sym]
     }
 
     [void] Vector($frame, $elements) {
@@ -265,7 +233,121 @@ class Emitter {
         }
     }
 
-    # Preserve arity across instantiations. Types and proofs occupy null slots.
+    # Keep unary delegates at higher-order boundaries. A binary closure
+    # is the target of its curried adapter, so f x y can skip the partial
+    # application. Both entry points are emitted once per program.
+    [void] BinaryAdapters() {
+        if ($this.Curry) { return }
+        $f = New-Node Var f
+        $x = New-Node Var x
+        $y = New-Node Var y
+        $call = New-Node Binary $null @($f, $x, $y)
+        $partial = New-Node Lam $y @((New-Node Null $null), $call)
+        $this.Curry = $this.Compile($partial, @{}, $null, @($f, $x))
+
+        $this.InvokePair = $this.Program.DefineMethod('InvokePair', 'Private,Static', [object],
+            [type[]]@([object], [object], [object]))
+        $il = $this.InvokePair.GetILGenerator()
+        $fast = $il.DefineLabel()
+        $il.Emit([OpCodes]::Ldarg_0)
+        $il.Emit([OpCodes]::Castclass, $this.Closure)
+        $il.Emit([OpCodes]::Callvirt, [Delegate].GetProperty('Target').GetMethod)
+        $il.Emit([OpCodes]::Isinst, $this.Binary)
+        $il.Emit([OpCodes]::Dup)
+        $il.Emit([OpCodes]::Brtrue, $fast)
+        $il.Emit([OpCodes]::Pop)
+        $il.Emit([OpCodes]::Ldarg_0)
+        $il.Emit([OpCodes]::Castclass, $this.Closure)
+        $il.Emit([OpCodes]::Ldarg_1)
+        $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
+        $il.Emit([OpCodes]::Castclass, $this.Closure)
+        $il.Emit([OpCodes]::Ldarg_2)
+        $il.Emit([OpCodes]::Tailcall)
+        $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
+        $il.Emit([OpCodes]::Ret)
+        $il.MarkLabel($fast)
+        $il.Emit([OpCodes]::Ldarg_1)
+        $il.Emit([OpCodes]::Ldarg_2)
+        $il.Emit([OpCodes]::Tailcall)
+        $il.Emit([OpCodes]::Callvirt, $this.Binary.GetMethod('Invoke'))
+        $il.Emit([OpCodes]::Ret)
+    }
+
+    # Flatten the application before emitting any arguments. A branch
+    # alias can expose a recursive call beneath one more application.
+    [void] Apply($frame, $head, [Term[]] $operands, [bool] $tail) {
+        $il = $frame.IL
+        while ($head.Kind -eq 'App' -or $frame.Inline[$head]) {
+            $call = Get-Spine ($frame.Inline[$head] ?? $head)
+            $operands = $call.Arguments + $operands
+            $head = $call.Head
+        }
+        if ($head.Kind -eq 'Lam') {
+            $body = Set-Arguments $head $operands $frame.Erase
+            $this.Emit($frame, $body, $tail)
+            return
+        }
+        $n = $operands.Length
+        $worker = $null
+        $start = 0
+        if ($head.Kind -eq 'Const') {
+            $this.Define($head.Data)
+            $worker = $this.Workers[$head.Data]
+        } elseif ($head.Kind -eq 'Direct') { $worker = $head.Data }
+        if ($head.Kind -eq 'Elim') {
+            $layout = $frame.Erase[$head]
+            # Mutual motives can have different result arities.
+            $start = $head.Data.Induct -and $this.World[$head.Data.Family].Group.Length -gt 1 ? 0 : $n
+            $vars = @($layout.Self)
+            for ($i = 0; $i -lt $start; $i++) {
+                $vars += $i -in $layout.Erased ? (New-Node Null $null) : (New-Node Var acc)
+            }
+            $method = $this.Compile($head, $frame.Erase, $frame, $vars)
+            if (!$frame.Captured) { $il.Emit([OpCodes]::Ldnull) }
+            $this.Emit($frame, $layout.Major)
+            for ($i = 0; $i -lt $start; $i++) {
+                if ($i -notin $layout.Erased) { $this.Emit($frame, $operands[$i]) }
+            }
+            if ($tail -and $start -eq $n) { $il.Emit([OpCodes]::Tailcall) }
+            $il.Emit([OpCodes]::Call, $method)
+        } elseif ($worker -and $n -ge $worker.Arity) {
+            $start = $worker.Arity
+            if ($worker['Value']) { $il.Emit([OpCodes]::Ldsfld, $worker.Value) }
+            else {
+                if ($worker['Import']) { $il.Emit([OpCodes]::Ldsfld, $worker.Import) }
+                if ($worker['Env']) {
+                    $this.Emit($frame, $worker.Env)
+                    $il.Emit([OpCodes]::Castclass, [object[]])
+                }
+                foreach ($i in $worker.Keep) { $this.Emit($frame, $operands[$i]) }
+                if ($tail -and $n -eq $start) { $il.Emit([OpCodes]::Tailcall) }
+                $il.Emit(($worker['Import'] ? [OpCodes]::Callvirt : [OpCodes]::Call), $worker.Method)
+            }
+        } elseif ($head.Kind -eq 'Direct') {
+            # A fold returning a function can also pass ih as a value.
+            $missing = @(for ($i = $n; $i -lt $worker.Arity; $i++) {
+                @{ Variable = New-Node Var arg; Domain = New-Node Null $null }
+            })
+            $call = New-Application $head ($operands + $missing.ForEach('Variable'))
+            $this.Emit($frame, (New-Abstraction Lam $missing $call), $tail)
+            return
+        } else { $this.Emit($frame, $head) }
+        while ($start + 1 -lt $n) {
+            $this.BinaryAdapters()
+            $this.Emit($frame, $operands[$start])
+            $this.Emit($frame, $operands[$start + 1])
+            $start += 2
+            if ($tail -and $start -eq $n) { $il.Emit([OpCodes]::Tailcall) }
+            $il.Emit([OpCodes]::Call, $this.InvokePair)
+        }
+        if ($start -lt $n) {
+            $il.Emit([OpCodes]::Castclass, $this.Closure)
+            $this.Emit($frame, $operands[$start])
+            if ($tail) { $il.Emit([OpCodes]::Tailcall) }
+            $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
+        }
+    }
+
     [void] Emit($frame, [Term] $term) {
         $this.Emit($frame, $term, $false)
     }
@@ -291,7 +373,7 @@ class Emitter {
                     $frame.Free.Add($term)
                 }
                 if ($i -is [LocalBuilder]) { $il.Emit([OpCodes]::Ldloc, $i) }
-                elseif ($i -eq -1) { $il.Emit([OpCodes]::Ldarg_1) }
+                elseif ($i -lt 0) { $il.Emit([OpCodes]::Ldarg, [short](-1 - $i)) }
                 else {
                     $il.Emit([OpCodes]::Ldarg_0)
                     $il.Emit([OpCodes]::Ldc_I4, $i)
@@ -323,32 +405,46 @@ class Emitter {
                 if ($this.Factory) { $il.Emit([OpCodes]::Callvirt, $this.Factory.FieldType.GetMethod('Invoke')) }
                 else { $il.Emit([OpCodes]::Newobj, $this.Pack) }
             }
+            Binary {
+                $this.Emit($frame, $parts[0])
+                $il.Emit([OpCodes]::Castclass, $this.Binary)
+                $this.Emit($frame, $parts[1])
+                $this.Emit($frame, $parts[2])
+                $il.Emit([OpCodes]::Tailcall)
+                $il.Emit([OpCodes]::Callvirt, $this.Binary.GetMethod('Invoke'))
+            }
             Lam {
-                $fn = $this.Compile($term, $frame.Erase, $frame)
-                $il.Emit([OpCodes]::Ldftn, $fn)
-                $il.Emit([OpCodes]::Newobj, $this.Closure.GetConstructors()[0])
+                $body = $parts[1]
+                $vars = @($term.Data)
+                if ($body.Kind -eq 'Lam' -and !$frame.Erase[$term.Data] -and !$frame.Erase[$body.Data]) {
+                    $this.BinaryAdapters()
+                    $vars += $body.Data
+                    $body = $body.Kids[1]
+                }
+                $fn = $this.Compile($body, $frame.Erase, $frame, $vars)
+                $target = $frame.Captured ? $il : $this.Init
+                if (!$frame.Captured) { $target.Emit([OpCodes]::Ldnull) }
+                $target.Emit([OpCodes]::Ldftn, $fn)
+                if ($vars.Length -eq 2) {
+                    $target.Emit([OpCodes]::Newobj, $this.Binary.GetConstructors()[0])
+                    $target.Emit([OpCodes]::Ldftn, $this.Curry)
+                }
+                $target.Emit([OpCodes]::Newobj, $this.Closure.GetConstructors()[0])
+                if (!$frame.Captured) { $il.Emit([OpCodes]::Ldsfld, $this.Store("closed.$($fn.Name)")) }
             }
             Let {
-                if ($frame.Erase[$parts[0]] -isnot [bool]) {
+                $rhs = $parts[0]
+                if ($rhs.Kind -eq 'Const' -or ($rhs.Kind -eq 'Lam' -and
+                    (Get-Uses $parts[1] $term.Data $frame.Erase) -eq 1)) {
+                    $frame.Inline[$term.Data] = $rhs
+                } elseif ($frame.Erase[$rhs] -isnot [bool]) {
                     $this.Emit($frame, $parts[0])
                     $local = $frame.Locals[$term.Data] = $il.DeclareLocal([object])
                     $il.Emit([OpCodes]::Stloc, $local)
                 }
                 $this.Emit($frame, $parts[1], $tail)
             }
-            App {
-                $this.Emit($frame, $parts[0])
-                $il.Emit([OpCodes]::Castclass, $this.Closure)
-                $this.Emit($frame, $parts[1])
-                if ($tail) { $il.Emit([OpCodes]::Tailcall) }
-                $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
-            }
-            Elim {
-                $method = $this.Compile($term, $frame.Erase, $frame)
-                $this.Emit($frame, $layout.Major)
-                if ($tail) { $il.Emit([OpCodes]::Tailcall) }
-                $il.Emit([OpCodes]::Call, $method)
-            }
+            { $_ -in 'App','Elim' } { $this.Apply($frame, $term, @(), $tail) }
             default { throw "Cannot lower $($term.Kind)" }
         }
     }
@@ -365,16 +461,18 @@ class Emitter {
         $il.Emit([OpCodes]::Ldelem_Ref)
     }
 
-    [void] Branches([MethodBuilder] $method, $term, $frame) {
+    [void] Branches([MethodBuilder] $method, $term, $frame, $vars) {
         $il = $frame.IL
         $layout = $frame.Erase[$term]
         $ctors = $layout.Branches
-        $self = $il.DeclareLocal([object])
-        $frame.Locals[$layout.Self] = $self
-        $il.Emit([OpCodes]::Ldarg_0)
-        $il.Emit([OpCodes]::Ldftn, $method)
-        $il.Emit([OpCodes]::Newobj, $this.Closure.GetConstructors()[0])
-        $il.Emit([OpCodes]::Stloc, $self)
+        # Reuse this fold's environment even from a nested match or lambda.
+        $env = New-Node Var env
+        $frame.Locals[$env] = -1
+        $frame.Inline[$layout.Self] = New-Node Direct @{
+            Method = $method; Env = $env; Arity = $vars.Length
+            Keep = (0..($vars.Length - 1)).Where({ $vars[$_].Kind -eq 'Var' })
+        }
+        $extra = @($vars | Select-Object -Skip 1)
         $labels = [Label[]]@(foreach ($ctor in $ctors) { $il.DefineLabel() })
         $il.Emit([OpCodes]::Ldarg_1)
         $il.Emit([OpCodes]::Castclass, $this.Value)
@@ -391,17 +489,19 @@ class Emitter {
             }
             # Share repeated induction results with a let. Leave a single
             # use in place so a recursive call can stay in tail position.
-            $shared = @()
-            $arm = $branch.Arm
-            foreach ($arg in $branch.Arguments) {
-                if ($arm.Kind -eq 'Lam') {
-                    if ($arg.Kind -ne 'Var' -and (Get-Uses $arm.Kids[1] $arm.Data $frame.Erase) -gt 1) {
-                        $shared += @{ Variable = $arm.Data; Domain = $arg }
-                    } else { $frame.Inline[$arm.Data] = $arg }
-                    $arm = $arm.Kids[1]
-                } else { $arm = New-Application $arm $arg }
+            $saved = $frame.Inline
+            $frame.Inline = $saved.Clone()
+            $arm = Set-Arguments $branch.Arm ($branch.Arguments + $extra) $frame.Erase $frame.Inline
+            foreach ($var in @($frame.Inline.Keys)) {
+                $arg = $frame.Inline[$var]
+                if ($arg.Kind -notin 'App','Lam' -or (Get-Uses $arm $var $frame.Erase) -lt 2) { continue }
+                # Let a nested match decide which branch needs the child.
+                if ($arm.Kind -eq 'Elim' -and !(Get-Uses $frame.Erase[$arm].Major $var $frame.Erase)) { continue }
+                $frame.Inline.Remove($var)
+                $arm = New-Node Let $var @($arg, $arm)
             }
-            $this.Emit($frame, (New-Abstraction Let $shared $arm), $true)
+            $this.Emit($frame, $arm, $true)
+            $frame.Inline = $saved
             $il.Emit([OpCodes]::Ret)
         }
     }
@@ -422,6 +522,8 @@ function Initialize-Program($type, $world) {
         if ($field) {
             $slot = $type.GetField("in.$symbol")
             if ($slot) { $slot.SetValue($null, $field.GetValue($null)) }
+            $fast = $type.GetField("fast.in.$symbol")
+            if ($fast) { $fast.SetValue($null, $field.DeclaringType.GetField("fast.$symbol").GetValue($null)) }
         }
     }
     $null = $type.GetMethod('Initialize').Invoke($null, $null)
@@ -437,6 +539,17 @@ function Save-CoreModule($world, $symbols, $name, $bytes, $path) {
         $slot = $emitter.Program.DefineField("out.$symbol", [object], 'Public,Static')
         $emitter.Init.Emit([OpCodes]::Ldsfld, $emitter.Global($symbol))
         $emitter.Init.Emit([OpCodes]::Stsfld, $slot)
+        # Export an additional uncurried entry when it fits a CLR Func.
+        $worker = $emitter.Workers[$symbol]
+        if (!$worker -or $worker['Value'] -or $worker.Keep.Length -gt 16) { continue }
+        $arity = $worker.Keep.Length + 1
+        $signature = [type[]](@([object]) * $arity)
+        $delegate = [object].Assembly.GetType("System.Func``$arity").MakeGenericType($signature)
+        $fast = $emitter.Program.DefineField("fast.$symbol", $delegate, 'Public,Static')
+        $emitter.Init.Emit([OpCodes]::Ldnull)
+        $emitter.Init.Emit([OpCodes]::Ldftn, $worker.Method)
+        $emitter.Init.Emit([OpCodes]::Newobj, $delegate.GetConstructors()[0])
+        $emitter.Init.Emit([OpCodes]::Stsfld, $fast)
     }
     $emitter.Init.Emit([OpCodes]::Ret)
     $null = $emitter.Program.CreateType()
@@ -474,7 +587,7 @@ function Invoke-Core($entries, $world) {
     $emitter = [Emitter]::new($world, $assembly)
     $outputs = foreach ($entry in $entries) {
         if ($entry -is [string]) { $entry }
-        else { $emitter.Compile($entry.Term, $entry.Erase, $null) }
+        else { $emitter.Compile($entry.Term, $entry.Erase, $null, @()) }
     }
     $emitter.Init.Emit([OpCodes]::Ret)
     $type = $emitter.Program.CreateType()
