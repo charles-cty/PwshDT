@@ -1,5 +1,7 @@
 #requires -Version 7.5
 using namespace System.Management.Automation.Language
+using namespace System.Reflection.Metadata
+using namespace System.Reflection.PortableExecutable
 using module ./Core.psm1
 using module ./Emit.psm1
 Set-StrictMode -Version 3.0
@@ -14,6 +16,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Tactic.ps1"
 . "$PSScriptRoot/Meta.ps1"
 . "$PSScriptRoot/Codec.ps1"
+. "$PSScriptRoot/Modules.ps1"
 . "$PSScriptRoot/Prelude.ps1"
 . "$PSScriptRoot/Logic.ps1"
 . "$PSScriptRoot/Verdict.ps1"
@@ -34,14 +37,6 @@ $wellFounded = {
             fold (wf x) (returns z p => (B z)) { AccIntro n step ih => (f n ih) }
         )
     )
-}
-
-function Read-Source($block) {
-    foreach ($line in @(Read-Commands $block)) {
-        if ($line.Count -eq 2 -and $line[0].Extent.Text -ceq 'use' -and $line[1].Extent.Text -ceq 'WellFounded') {
-            Read-Commands $wellFounded.Ast
-        } else { ,$line }
-    }
 }
 
 # Keep the native AST and extents up to elaboration. Never invoke a user block.
@@ -404,27 +399,19 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     $definitions = @{}
     $universes = [ordered]@{}
     $names ??= [hashtable]::new([StringComparer]::Ordinal)
-    foreach ($line in @(Read-Source $Program.Ast)) {
+    foreach ($line in @(Read-Commands $Program.Ast)) {
         $site.Current = $line[0].Extent
         if ($line.Count -lt 2) { throw "Missing argument to $($line[0].Extent.Text)" }
         $command, $name = $line[0].Extent.Text, $line[1]
-        if ($command -ceq 'use' -and $name.Extent.Text -ceq 'Prelude' -and $line.Count -eq 2) {
-            $null = Read-Program $prelude $world $names Prelude
-            continue
-        }
-        if ($command -ceq 'use' -and $name.Extent.Text -ceq 'Logic' -and $line.Count -eq 2) {
-            # Check the fixed signatures in isolation. User names cannot redirect a primitive.
-            $imports = [hashtable]::new([StringComparer]::Ordinal)
-            $null = Read-Program $logic $world $imports Library
-            foreach ($key in $imports.Keys) {
-                if ($key -cin $logicExports) { $names.Add($key, $imports[$key]) }
-                else { $world[$imports[$key].Data].Private = $true }
-            }
+        if ($command -ceq 'use' -and $line.Count -eq 2) {
+            Import-Unit $name.Extent.Text $names
             continue
         }
         if ($command -ceq 'tactic') {
             if ($line.Count -ne 3 -or $line[2] -isnot [ScriptBlockExpressionAst]) { throw 'Expected tactic name { steps }' }
-            Add-Tactic $name.Extent.Text (Read-Quotation $line[2].ScriptBlock)
+            $quote = Read-Quotation $line[2].ScriptBlock
+            Add-Tactic $name.Extent.Text $quote
+            if ($mode -eq 'Module') { $exports.Add($name.Extent.Text, $quote.Source) }
             continue
         }
         if ($command -ceq 'universe') {
@@ -502,7 +489,9 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     return ,$entries
 }
 
-function Invoke-DT([scriptblock] $Program, [Alias("Tactics")] [hashtable[]] $Libraries = @()) {
+function Invoke-DT([scriptblock] $Program, [Alias('Tactics')] [hashtable[]] $Libraries = @(),
+                   [string[]] $ModulePath = @()) {
+    $units = New-Units $ModulePath $true
     $tactics = New-Registry $Libraries
     $world = @{}
     $computed = @{}
@@ -510,4 +499,4 @@ function Invoke-DT([scriptblock] $Program, [Alias("Tactics")] [hashtable[]] $Lib
     if ($entries.Count) { Invoke-Core $entries $world }
 }
 
-Export-ModuleMember -Function Invoke-DT, Get-DTVerdict, New-DTTactic
+Export-ModuleMember -Function Invoke-DT, Get-DTVerdict, New-DTTactic, Export-DTModule

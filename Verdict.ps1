@@ -66,6 +66,7 @@ function Get-DTVerdict {
         [string[]] $AllowedAxioms = @(),
         [scriptblock] $Bridge
     )
+    $units = New-Units @()
     $world = @{}
     $scope = $definitions = @{}
     $trusted = [hashtable]::new([StringComparer]::Ordinal)

@@ -396,4 +396,5 @@ Assert-Rejected 'Type mismatch' {
 }
 & "$PSScriptRoot/TacticTests.ps1"
 & "$PSScriptRoot/Comparator.ps1"
+& "$PSScriptRoot/ModuleTests.ps1"
 'All tests passed'

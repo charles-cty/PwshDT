@@ -25,10 +25,14 @@ function New-Registry($libraries) {
 function Read-Quotation($block) {
     $quote = [Tactic]::new(@(Read-Steps $block))
     $quote.Source = $block.Extent.Text
+    if ($block.Parent -is [ScriptBlockExpressionAst]) {
+        $quote.Source = $quote.Source.Substring(1, $quote.Source.Length - 2)
+    }
     $quote
 }
 
 function New-DTTactic([scriptblock] $Script, [hashtable] $Bindings = @{}, [scriptblock] $Then) {
+    if (!$Bindings.Count -and !$Then) { return Read-Quotation $Script.Ast }
     $steps = @(Read-Steps $Script.Ast)
     if ($Bindings.Count) {
         foreach ($term in $Bindings.Values) {
