@@ -1,10 +1,13 @@
 #requires -Version 7.5
 using namespace System.Management.Automation.Language
 using module ./Core.psm1
-using module ./Kernel.psm1
 using module ./Emit.psm1
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+
+. "$PSScriptRoot/Evaluation.ps1"
+. "$PSScriptRoot/Kernel.ps1"
+. "$PSScriptRoot/Elaboration.ps1"
 
 # Read only command syntax. Never invoke a user block, even for a literal.
 function Read-Commands([ScriptBlockAst] $block) {
@@ -47,7 +50,7 @@ function Read-Abstraction($kind, $binders, $body, $names) {
             $type = Read-Expression $annotation $locals
         } elseif ($kind -eq 'Lam') {
             $name = $binder
-            $type = New-Node Meta 0
+            $type = New-Node Hole $null
         } else { throw 'Expected a typed binder (name type)' }
         Assert-Name $name
         $locals[$name] = New-Node Var $name
@@ -68,15 +71,15 @@ function Read-Proof($block, $names) {
     if ($binders.Length -ne $steps.Length - 1) { throw 'Expected a final tactic' }
     $last = $steps[-1]
     if ($last[0] -ceq 'exact' -and $last.Length -eq 2) { $body = $last[1] }
-    elseif ($last[0] -ceq 'rfl' -and $last.Length -eq 1) { $body = 'Refl','_','_' }
+    elseif ($last[0] -ceq 'rfl' -and $last.Length -eq 1) { $body = New-Node Rfl $null }
     else { throw 'Expected exact or rfl' }
     Read-Abstraction Lam $binders $body $names
 }
 
 function Read-Case($words, $names) {
     $major = Read-Expression $words[1] $names
-    $motive = New-Node Meta 0
-    $info = @{ Constant = $true; Names = @() }
+    $motive = New-Node Hole $null
+    $info = @{ Constant = $true; Names = @(); Induct = $words[0] -ceq 'fold' }
     if ($words.Length -eq 4) {
         $result = $words[2]
         if ($result -is [array] -and $result[0] -ceq 'returns') {
@@ -91,23 +94,22 @@ function Read-Case($words, $names) {
         $binders = @($arm | Select-Object -Skip 1 -First ($arm.Length - 3))
         Read-Abstraction Lam $binders $arm[-1] $names
     })
-    New-Node $words[0] $info (@($major, $motive) + $branches)
+    New-Node Case $info (@($major, $motive) + $branches)
 }
 
 function Read-Expression($words, $names, [switch] $Explicit) {
+    if ($words -is [Term]) { return $words }
     if ($words -is [ScriptBlockAst]) { return Read-Proof $words $names }
     if ($words -is [string]) {
         switch -CaseSensitive ($words) {
             Prop { return New-Node Sort 0 }
             Type { return New-Node Sort 1 }
-            _ { return New-Node Meta 0 }
+            _ { return New-Node Hole $null }
         }
         $symbol = $names[$words]
         if (!$symbol) { throw "Unknown name $words" }
-        if (!$Explicit -and $symbol.Kind -eq 'Def' -and $symbol.Info.Implicit) {
-            $holes = foreach ($i in 1..$symbol.Info.Implicit) { New-TypeHole 0 }
-            return New-Application $symbol $holes
-        }
+        if (!$Explicit -and $symbol.Kind -eq 'Const' -and $world[$symbol.Data].Kind -eq 'Def' -and
+            $world[$symbol.Data].Implicit) { return New-Node Auto $symbol.Data }
         return $symbol
     }
     if ($words -isnot [array]) { throw "Invalid term $words" }
@@ -160,10 +162,12 @@ function Read-Expression($words, $names, [switch] $Explicit) {
 
 function Add-Family($names, $name, $binders, $annotation, $block) {
     $signature = Read-Abstraction Pi $binders $annotation $names
-    $family = New-Family $name $signature $binders.Length
+    $family = New-Family $name (Get-Checked $signature).Term $binders.Length
     $names.Add($name, $family)
     $locals = $names.Clone()
-    foreach ($param in $family.Info.Parameters) {
+    $scope = @{}
+    foreach ($param in $world[$family.Data].Parameters) {
+        $scope[$param.Variable] = $param.Domain
         $locals[$param.Variable.Data] = $param.Variable
     }
     $ctors = @()
@@ -172,14 +176,18 @@ function Add-Family($names, $name, $binders, $annotation, $block) {
         if ($line.Length -lt 3 -or $line[-2] -cne ':') { throw 'Expected constructor result type' }
         $fields = @($line | Select-Object -Skip 1 -First ($line.Length - 3))
         $type = Read-Abstraction Pi $fields $line[-1] $locals
+        $type = (Get-Checked $type -scope $scope).Term
         $ctor = New-Constructor $family $line[0] $type $ctors.Length
-        $names.Add($line[0], $ctor)
+        $names.Add($line[0], $ctor.Ref)
         $ctors += $ctor
     }
-    $family.Info.Constructors = $ctors
+    $world[$family.Data].Constructors = $ctors
 }
 
 function Invoke-DT([scriptblock] $Program) {
+    # Private to this invocation. Local let values shadow this empty environment.
+    $definitions = @{}
+    $world = @{}
     $names = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($line in @(Read-Commands $Program.Ast)) {
         if ($line.Length -lt 2) { throw "Missing argument to $($line[0])" }
@@ -187,7 +195,7 @@ function Invoke-DT([scriptblock] $Program) {
         if ($command -cin 'check','run' -and $line.Length -eq 2) {
             $checked = Get-Checked (Read-Expression $name $names -Explicit)
             if ($command -ceq 'check') { (Get-Head $checked.Type).ToString() }
-            else { Invoke-Core $checked.Term }
+            else { Invoke-Core $checked.Term $world }
             continue
         }
         if ($command -cnotin 'type','let' -or $line.Length -lt 4 -or $line[-2] -cne '=') {
@@ -210,11 +218,14 @@ function Invoke-DT([scriptblock] $Program) {
         }
         $body = Read-Abstraction Lam $binders $line[-1] $names
         $checked = Get-Checked $body $goal -Generalize
-        $def = New-Node Def $name
-        $def.Type = $goal ?? $checked.Type
-        $def.Value = $checked.Term
-        $def.Info = @{ Implicit = $checked.Implicit }
-        $names.Add($name, $def)
+        $symbol = [Symbol]::new($name, @())
+        $world.Add($symbol, @{
+            Kind = 'Def'
+            Type = $goal ?? $checked.Type
+            Body = $checked.Term
+            Implicit = $checked.Implicit
+        })
+        $names.Add($name, (New-Node Const $symbol))
     }
 }
 

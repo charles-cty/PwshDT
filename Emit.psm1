@@ -29,7 +29,10 @@ class Emitter {
     [int] $Serial
     [type] $Closure = [Func[object,object]]
 
-    Emitter() {
+    [hashtable] $World
+
+    Emitter($world) {
+        $this.World = $world
         $name = [AssemblyName]::new('PwshDT')
         $assembly = [AssemblyBuilder]::DefineDynamicAssembly($name, 'RunAndCollect')
         $this.Program = $assembly.DefineDynamicModule('Code').DefineType('Program', 'Public')
@@ -47,14 +50,15 @@ class Emitter {
         $method = $this.Method(@())
         $this.Globals[$term] = $method
         $il = $method.GetILGenerator()
-        $body = $term.Value
-        if ($term.Kind -ne 'Def') {
-            $binders = (Get-Telescope $term.Type).Binders
+        $decl = $this.World[$term.Data]
+        $body = $decl['Body']
+        if ($decl.Kind -ne 'Def') {
+            $binders = (Get-Telescope $decl.Type).Binders
             $body = New-Node Sort 0
-            if ($term.Kind -eq 'Ctor') {
-                $stored = $binders | Select-Object -Skip $term.Info.Offset
+            if ($decl.Kind -eq 'Ctor') {
+                $stored = $binders | Select-Object -Skip $decl.Offset
                 $fields = @(foreach ($binder in $stored) { $binder.Variable })
-                $body = New-Node Pack $term $fields
+                $body = New-Node Pack $decl $fields
             }
             $body = New-Abstraction Lam $binders $body
         }
@@ -87,11 +91,11 @@ class Emitter {
                     $il.Emit([OpCodes]::Ldelem_Ref)
                 }
             }
-            { $_ -in 'Def','Family','Ctor' } { $il.Emit([OpCodes]::Call, $this.Global($term)) }
+            Const { $il.Emit([OpCodes]::Call, $this.Global($term)) }
             { $_ -in 'Pi','Sort' } { $il.Emit([OpCodes]::Ldnull) }
             Pack {
-                $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Info.Tag)
-                $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Data)
+                $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Tag)
+                $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Ref.Data.Name)
                 $this.Vector($il, $parts, $vars)
                 $il.Emit([OpCodes]::Newobj, [DtValue].GetConstructors()[0])
             }
@@ -115,7 +119,7 @@ class Emitter {
                 $this.Emit($il, $arg, $vars)
                 $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
             }
-            { $_ -in 'Match','Fold' } {
+            Elim {
                 $method = $this.Method(@([object[]], [object]))
                 $this.Branches($method, $term, $vars + (New-Node Var major))
                 $this.Vector($il, $vars, $vars)
@@ -136,7 +140,7 @@ class Emitter {
 
     [void] Branches([MethodBuilder] $method, $term, $vars) {
         $il = $method.GetILGenerator()
-        $ctors = $term.Data.Constructors
+        $ctors = $this.World[$term.Data.Family].Constructors
         $labels = [Label[]]@(foreach ($ctor in $ctors) { $il.DefineLabel() })
         $il.Emit([OpCodes]::Ldarg_1)
         $il.Emit([OpCodes]::Castclass, [DtValue])
@@ -145,7 +149,7 @@ class Emitter {
         $il.Emit([OpCodes]::Newobj, [InvalidOperationException].GetConstructor([type[]]@()))
         $il.Emit([OpCodes]::Throw)
         foreach ($ctor in $ctors) {
-            $info = $ctor.Info
+            $info = $ctor
             $il.MarkLabel($labels[$info.Tag])
             $this.Emit($il, $term.Kids[2 + $info.Tag], $vars)
             for ($i = 0; $i -lt $info.Arity - $info.Offset; $i++) {
@@ -153,7 +157,7 @@ class Emitter {
                 $this.Field($il, $i)
                 $il.Emit([OpCodes]::Callvirt, $this.Closure.GetMethod('Invoke'))
             }
-            if ($term.Kind -eq 'Fold') {
+            if ($term.Data.Induct) {
                 foreach ($i in $info.Recursive) {
                     $il.Emit([OpCodes]::Castclass, $this.Closure)
                     $il.Emit([OpCodes]::Ldarg_0)
@@ -167,8 +171,8 @@ class Emitter {
     }
 }
 
-function Invoke-Core($term) {
-    $emitter = [Emitter]::new()
+function Invoke-Core($term, $world) {
+    $emitter = [Emitter]::new($world)
     $entry = $emitter.Method(@())
     $il = $entry.GetILGenerator()
     $emitter.Emit($il, $term, @())

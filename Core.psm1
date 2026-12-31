@@ -2,15 +2,26 @@
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-# A variable is identified by its node. Its name is only for display.
-# Pi and Lam store the variable in Data and the domain and body in Kids.
+# A constant identifies one checked instance. Declarations live in the
+# program's environment. Names are for display and source lookup only.
+class Symbol {
+    [string] $Name
+    [long[]] $Levels
+
+    Symbol($name, $levels) {
+        $this.Name = $name
+        $this.Levels = $levels
+    }
+
+    [string] ToString() { return $this.Name }
+}
+
+# A binder holds a variable node, its domain (or let value) and its body.
+# Only the body is in scope. Applications associate to the left.
 class Term {
     [string] $Kind
     [object] $Data
     [Term[]] $Kids
-    [Term] $Type                 # Checked signature of a global
-    [Term] $Value                # Definition or solution of a hole
-    [hashtable] $Info            # Family or constructor layout
 
     Term($kind, $data, [Term[]] $kids) {
         $this.Kind = $kind
@@ -18,28 +29,36 @@ class Term {
         $this.Kids = $kids
     }
 
+    [bool] Binds() { return $this.Kind -in 'Lam','Pi','Let' }
+
     [bool] Contains([Term] $needle) {
         if ($this -eq $needle) { return $true }
+        if ($this.Kind -eq "Const" -and $needle.Kind -eq "Const") { return $this.Data -eq $needle.Data }
         foreach ($child in $this.Kids) {
             if ($child.Contains($needle)) { return $true }
         }
         return $false
     }
 
-    # Freshen binders during substitution. A copied open term can later
-    # occur under another copy of the same binder.
+    # A meta occurrence carries the images of its original locals. Opening
+    # a binder substitutes into these arguments even before the hole is solved.
     [Term] Copy([hashtable] $map, [bool] $seal) {
+        if ($map.ContainsKey($this)) { return $map[$this] }
         if ($this.Kind -eq 'Meta') {
-            if ($this.Value) { return $this.Value.Copy($map, $seal) }
+            if ($this.Data.Solution) {
+                $subst = $map.Clone()
+                for ($i = 0; $i -lt $this.Kids.Length; $i++) {
+                    $subst[$this.Data.Locals[$i]] = $this.Kids[$i].Copy($map, $seal)
+                }
+                return $this.Data.Solution.Copy($subst, $seal)
+            }
             if ($seal) { throw 'Unsolved hole. Supply a type or argument.' }
         }
-        if ($this.Kind -eq 'Var' -and $map.ContainsKey($this)) { return $map[$this] }
         if (!$this.Kids.Length) { return $this }
         $node = [Term]::new($this.Kind, $this.Data, [Term[]]::new($this.Kids.Length))
         $node.Kids[0] = $this.Kids[0].Copy($map, $seal)
-        if ($this.Data -is [Term]) {
+        if ($this.Binds()) {
             $node.Data = [Term]::new('Var', $this.Data.Data, @())
-            $node.Data.Info = $this.Data.Info
             $map = $map.Clone()
             $map[$this.Data] = $node.Data
         }
@@ -53,23 +72,37 @@ class Term {
         return $this.Kids[1].Copy(@{ ($this.Data) = $argument }, $false)
     }
 
-    [string] ToString() {
+    [string] Format([hashtable] $names) {
         $parts = $this.Kids
+        if ($this.Binds()) {
+            $domain = $parts[0].Format($names)
+            $names = $names.Clone()
+            $name = $this.Data.Data
+            while ($names.ContainsValue($name)) { $name += "'" }
+            $names[$this.Data] = $name
+            $body = $parts[1].Format($names)
+            switch ($this.Kind) {
+                Pi { return "(pi ($name $domain) $body)" }
+                Lam { return "(fn ($name $domain) => $body)" }
+                Let { return "(let $name = $domain in $body)" }
+            }
+        }
         switch ($this.Kind) {
             Sort {
                 if (!$this.Data) { return 'Prop' }
                 if ($this.Data -eq 1) { return 'Type' }
                 return "(Type $($this.Data - 1))"
             }
-            App { return "($($parts[0]) $($parts[1]))" }
-            Pi { return "(pi ($($this.Data) $($parts[0])) $($parts[1]))" }
-            Lam { return "(fn ($($this.Data) $($parts[0])) => $($parts[1]))" }
-            Let { return "(let $($this.Data) = $($parts[0]) in $($parts[1]))" }
+            Var { return $names[$this] ?? $this.Data }
             Meta { return '_' }
-            { $_ -in 'Fold', 'Match' } { return "($_ $($parts -join ' '))" }
+            Const { return $this.Data.Name }
         }
-        return [string]$this.Data
+        $items = foreach ($part in $parts) { $part.Format($names) }
+        if ($this.Kind -eq 'App') { return "($($items -join ' '))" }
+        return "($($this.Kind) $($items -join ' '))"
     }
+
+    [string] ToString() { return $this.Format(@{}) }
 }
 
 function New-Node($kind, $data, [Term[]] $kids = @()) {
@@ -83,7 +116,6 @@ function New-Application([Term] $head, [Term[]] $arguments) {
     $head
 }
 
-# Split a left-associated application without reducing its arguments.
 function Get-Spine($term) {
     $arguments = [Collections.Generic.Stack[Term]]::new()
     while ($term.Kind -eq 'App') {
@@ -93,7 +125,7 @@ function Get-Spine($term) {
     @{ Head = $term; Arguments = $arguments.ToArray() }
 }
 
-# A telescope is a list of binders. Each domain can use earlier variables.
+# Each domain in a telescope can use the preceding variables.
 function New-Abstraction($kind, $binders, $body) {
     for ($i = $binders.Length - 1; $i -ge 0; $i--) {
         $binder = $binders[$i]
