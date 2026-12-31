@@ -1,5 +1,6 @@
 #requires -Version 7.5
-param([string] $Lean)
+[CmdletBinding()]
+param()
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'PwshDT.psm1')
@@ -16,6 +17,10 @@ $results = Invoke-DT {
     let twice f x = (f (f x))
     let compose f g x = (f (g x))
     let two = (twice inc Z)
+
+    # Conversion under binders covers proof arguments, dependent eta and K.
+    let irr (Q Prop) (p Q) (q Q) (g (arr Q Prop)) : (Eq Prop (g p) (g q)) = { rfl }
+    let eta (B (arr Nat Type)) (f (pi (n Nat) (B n))) : (Eq (pi (n Nat) (B n)) f (fn n => (f n))) = { rfl }
 
     # Fold supplies the result for each recursive field after all fields.
     let add (x Nat) (y Nat) : Nat = (fold x {
@@ -39,6 +44,8 @@ $results = Invoke-DT {
     let cast (x Nat) (y Nat) (e (Eq Nat x y)) (P (arr Nat Type)) (v (P x)) : (P y) = (
         match e (returns z p => (P z)) { Refl => v }
     )
+
+    let k (x Nat) (p (Eq Nat x x)) : (Eq Nat (cast x x p (fn n => Nat) x) x) = { rfl }
 
     type Vec (A Type) : (arr Nat Type) = {
         Nil : (Vec A Z)
@@ -131,6 +138,11 @@ Assert-Rejected 'Type mismatch' {
     type Nat : Type = { Z : Nat; S (n Nat) : Nat }
     type Eq (A Type) (x A) : (arr A Prop) = { Refl : (Eq A x x) }
     let lie : (Eq Nat Z (S Z)) = { rfl }
+}
+Assert-Rejected 'Type mismatch' {
+    type N : Type = { Z : N; S (n N) : N }
+    type E (x N) : (arr N Prop) = { Refl : (E x x) }
+    let bad (x N) (y N) (p (E x y)) : (E (match p N { Refl => Z }) Z) = { rfl }
 }
 Assert-Rejected 'Unsupported syntax' { run $(throw 'executed') }
 
@@ -244,5 +256,59 @@ for ($i = 0; $i -lt $expected.Count; $i++) {
 if (![object]::ReferenceEquals($more[-3], $more[-2])) { throw 'Repeated global allocation' }
 if ($more[-1].Method.DeclaringType -ne $more[-2].Method.DeclaringType) { throw 'Separate assemblies' }
 if ($more[-2].Target.Length -ne 1 -or $null -ne $more[-1].Target) { throw 'Unexpected captures' }
-. "$PSScriptRoot/Differential.ps1"
+
+# Compare the same checked term under NbE and the JIT. Reconstruct
+# the fields from the declaration, independently of the IL slot map.
+& (Get-Module PwshDT) {
+    $world = @{}
+    $scope = $definitions = @{}
+    function Assert-Data($value, $runtime) {
+        $app = Get-Spine $value
+        $ctor = $world[$app.Head.Data]
+        if ($ctor.Tag -ne $runtime.Tag -or $app.Head.Data.Name -cne $runtime.Name) {
+            throw "Wrong constructor for $value"
+        }
+        $slot = 0
+        $type = $ctor.Type
+        for ($i = 0; $i -lt $app.Arguments.Count; $i++) {
+            $field = $app.Arguments[$i]
+            if ($i -ge $ctor.Offset -and !(Test-Logical $type.Kids[0] @{})) {
+                Assert-Data $field $runtime.Fields[$slot++]
+            }
+            $type = $type.Open((ConvertTo-Term $field))
+        }
+        if ($slot -ne $runtime.Fields.Count) { throw "Wrong layout for $value" }
+    }
+
+    $entries = Read-Program {
+        type N : Type = { Z : N; S (n N) : N }
+        type P : Prop = { H : P; Other : P }
+        type F : (arr P Type) = { C : (F H) }
+        let t : (F Other) = C
+        type E (x N) : (arr N Prop) = { R : (E x x) }
+        let transport (x N) (y N) (p (E x y)) : N = (match p { R => x })
+        type Both : Prop = { Mk (p P) (q P) : Both }
+        type Pack : (arr N N Prop) = { Intro (p P) (n N) (m N) : (Pack m n) }
+        type Wrapped : (Type 1) = { Wrap (A Type) (p P) (v A) : Wrapped }
+        type T : Type = { Tip (p P) : T; Node (p P) (n N) (t T) : T }
+        let read (x N) (p (Pack Z (S x))) : N = (match p { Intro h n m => n })
+        let depth (t T) : N = (fold t { Tip p => Z; Node p n child ih => (S ih) })
+        let tree = (Node H Z (Node H 1 (Tip H)))
+        let apply (A Type) (f (arr A N)) (x A) = (f x)
+        run (Wrap N H 1)
+        run (apply Prop (fn p => Z) P)
+        run tree
+        run (depth tree)
+        run (read 1 (Intro H 2 Z))
+        run (match (Mk H H) N { Mk p q => 1 })
+        run (match (Intro H 1 2) N { Intro p n m => m })
+        run t
+        run (transport 2 2 (R 2))
+    } $world
+    $results = @(Invoke-Core $entries $world)
+    if ($entries.Count -ne $results.Count) { throw 'Missing JIT result' }
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        Assert-Data (Get-Value $entries[$i].Term) $results[$i]
+    }
+}
 'All tests passed'
