@@ -99,7 +99,7 @@ function Read-Case($words, $names) {
     New-Node $words[0] $info (@($major, $motive) + $branches)
 }
 
-function Read-Expression($words, $names) {
+function Read-Expression($words, $names, [switch] $Explicit) {
     if ($words -is [ScriptBlockAst]) { return Read-Proof $words $names }
     if ($words -is [string]) {
         switch -CaseSensitive ($words) {
@@ -107,8 +107,13 @@ function Read-Expression($words, $names) {
             Type { return New-Node Sort 1 }
             _ { return New-Node Meta 0 }
         }
-        if (!$names[$words]) { throw "Unknown name $words" }
-        return $names[$words]
+        $symbol = $names[$words]
+        if (!$symbol) { throw "Unknown name $words" }
+        if (!$Explicit -and $symbol.Kind -eq 'Def' -and $symbol.Info.Implicit) {
+            $holes = foreach ($i in 1..$symbol.Info.Implicit) { New-TypeHole 0 }
+            return New-Application $symbol $holes
+        }
+        return $symbol
     }
     if ($words -isnot [array]) { throw "Invalid term $words" }
     if ($words.Length -eq 1) { return Read-Expression $words[0] $names }
@@ -187,7 +192,7 @@ function Invoke-DT([scriptblock] $Program) {
         if ($line.Length -lt 2) { throw "Missing argument to $($line[0])" }
         $command, $name = $line[0], $line[1]
         if ($command -cin 'check','run' -and $line.Length -eq 2) {
-            $checked = Get-Checked (Read-Expression $name $names)
+            $checked = Get-Checked (Read-Expression $name $names -Explicit)
             if ($command -ceq 'check') { (Get-Head $checked.Type).ToString() }
             else { Invoke-Core $checked.Term }
             continue
@@ -211,10 +216,11 @@ function Invoke-DT([scriptblock] $Program) {
             $type
         }
         $body = Read-Abstraction Lam $binders $line[-1] $names
-        $checked = Get-Checked $body $goal
+        $checked = Get-Checked $body $goal -Generalize
         $def = New-Node Def $name
         $def.Type = $goal ?? $checked.Type
         $def.Value = $checked.Term
+        $def.Info = @{ Implicit = $checked.Implicit }
         $names.Add($name, $def)
     }
 }

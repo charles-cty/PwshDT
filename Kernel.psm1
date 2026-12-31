@@ -104,6 +104,14 @@ function Add-Local($scope, $variable, $type) {
     $locals
 }
 
+# Only inferred types can become implicit parameters. An explicit hole
+# in a proof or a value must have a solution before the second pass.
+function New-TypeHole($level) {
+    $hole = New-Node Meta $level
+    $hole.Type = New-Node Sort 1
+    $hole
+}
+
 function Get-TermType($term, $scope, $expected = $null) {
     $parts = $term.Kids
     $actual = switch ($term.Kind) {
@@ -126,7 +134,7 @@ function Get-TermType($term, $scope, $expected = $null) {
             if ($goal -and $goal.Kind -ne 'Pi') { throw "Expected a function type, got $goal" }
             if ($parts[0].Kind -eq 'Meta') {
                 if ($goal) { $parts[0] = $goal.Kids[0] }
-                else { $parts[0].Data = $scope.Count }
+                else { $parts[0] = New-TypeHole $scope.Count }
             } else {
                 $null = Get-Sort $parts[0] $scope
                 if ($goal) { Assert-Equal $parts[0] $goal.Kids[0] }
@@ -138,6 +146,11 @@ function Get-TermType($term, $scope, $expected = $null) {
         }
         App {
             $fn = Get-Head (Get-TermType $parts[0] $scope)
+            if ($fn.Kind -eq 'Meta') {
+                $argsType = (New-TypeHole $fn.Data), (New-TypeHole $fn.Data)
+                $fn.Value = New-Node Pi (New-Node Var _) $argsType
+                $fn = $fn.Value
+            }
             if ($fn.Kind -ne 'Pi') { throw "Cannot apply $($parts[0]) of type $fn" }
             $null = Get-TermType $parts[1] $scope $fn.Kids[0]
             $fn.Open($parts[1])
@@ -160,11 +173,27 @@ function Get-TermType($term, $scope, $expected = $null) {
     $actual
 }
 
-function Get-Checked($term, $expected = $null) {
-    $null = Get-TermType $term @{} $expected
+function Get-TypeHoles($term) {
+    if ($term.Kind -eq 'Meta' -and $term.Type) { $term }
+    foreach ($part in $term.Kids) { Get-TypeHoles $part }
+}
+
+function Get-Checked($term, $expected = $null, [switch] $Generalize) {
+    $inferred = Get-TermType $term @{} $expected
+    $implicit = 0
+    if ($Generalize -and !$expected) {
+        # A top-level let has no outer locals. Abstract each remaining
+        # type variable once, then check the resulting explicit function.
+        foreach ($hole in @(Get-TypeHoles ($inferred.Copy(@{}, $false)))) {
+            if ($hole.Value) { continue }
+            $implicit++
+            $hole.Value = New-Node Var "T$implicit"
+            $term = New-Node Lam $hole.Value @($hole.Type, $term)
+        }
+    }
     $core = $term.Copy(@{}, $true)
     $type = Get-TermType $core @{} $expected
-    @{ Term = $core; Type = $type }
+    @{ Term = $core; Type = $type; Implicit = $implicit }
 }
 
 # Peel a telescope of dependent arguments. The tail and every later

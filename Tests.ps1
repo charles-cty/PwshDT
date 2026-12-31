@@ -10,7 +10,10 @@ $results = Invoke-DT {
     type Eq (A Type) (x A) : (arr A Prop) = { Refl : (Eq A x x) }
     let id : (pi (A Type) (arr A A)) = { intro T; intro x; exact x }
     let inc x = (S x)
-    let twice (f (arr Nat Nat)) x = (f (f x))
+    # Inferred type parameters are fresh at each use of a top-level let.
+    let identity x = x
+    let twice f x = (f (f x))
+    let compose f g x = (f (g x))
     let two = (twice inc Z)
 
     # Fold supplies the result for each recursive field after all fields.
@@ -55,8 +58,9 @@ $results = Invoke-DT {
     check (Type 2)
     check (pi (P Prop) (arr P P))
     check (id _ ys)
-    run three
-    run ys
+    run (identity three)
+    run (identity ys)
+    run (compose identity inc Z)
     run (size (Fork Leaf (Fork Leaf Leaf)))
     run (let f = (add two) in (f two))
     run (twice (fn n => (pred n)) three)
@@ -65,7 +69,7 @@ $results = Invoke-DT {
 
 $expected = @(
     'Type', '(Type 1)', '(Type 3)', 'Prop', '((Vec Nat) one)'
-    '(S (S (S Z)))', '(Cons Z (S (S Z)) Nil)', '(S (S (S Z)))'
+    '(S (S (S Z)))', '(Cons Z (S (S Z)) Nil)', '(S Z)', '(S (S (S Z)))'
     '(S (S (S (S Z))))', '(S Z)', '(S Z)'
 )
 if ($results.Count -ne $expected.Count) { throw "Unexpected output count $($results.Count)" }
@@ -85,6 +89,8 @@ function Assert-Rejected($reason, $program) {
 Assert-Rejected 'Type mismatch' { let paradox : Type = Type }
 Assert-Rejected 'Type mismatch' { let paradox : Prop = Prop }
 Assert-Rejected 'Expected a type' { type T : Type = { C : T }; let bogus : C = C }
+Assert-Rejected 'Occurs check' { let omega x = (x x) }
+Assert-Rejected 'escapes its scope' { let leak x (A Type) (f (arr A A)) = (f x) }
 Assert-Rejected 'Unknown name' { let loop (x Type) : Type = (loop x) }
 Assert-Rejected 'Unknown name' { type False : Prop = {}; let lie : False = lie }
 Assert-Rejected 'Unsolved hole' { type False : Prop = {}; let lie : False = _ }
