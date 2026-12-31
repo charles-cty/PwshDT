@@ -33,6 +33,9 @@ Assert-Verdict REJECTED (Get-DTVerdict $spec { let goal = A; run A })
 Assert-Verdict REJECTED (Get-DTVerdict $spec { let goal = $(throw 'executed') })
 Assert-Verdict ERROR (Get-DTVerdict { theorem impossible : Type } {})
 Assert-Verdict ERROR (Get-DTVerdict $spec $solution -AllowedAxioms cheat)
+Assert-Verdict ACCEPTED (Get-DTVerdict $spec { let goal : P = { constructor } })
+Assert-Verdict REJECTED (Get-DTVerdict $spec { let goal : P = { autoProof } })
+Assert-Verdict REJECTED (Get-DTVerdict $spec { let goal : P = { splice finish } })
 Assert-Rejected 'Expected a declaration' { verdict goal }
 
 # Opaque dependencies remain visible. A name in the policy must resolve

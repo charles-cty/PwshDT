@@ -80,3 +80,32 @@ Invoke-DT {
         first { exact _ } { exact x }
     }
 }
+
+$extensions = @{
+    finish = New-DTTactic { first { assumption } { rfl } }
+    direct = New-DTTactic { intro x } -Then { param($x) $x }
+    remember = New-DTTactic { intro x } -Then {
+        param($x)
+        New-DTTactic { intro x; exact saved } -Bindings @{ saved = $x }
+    }
+    autoProof = {
+        param($context)
+        if ($context.Whnf($context.Target).Kind -eq 'Pi') {
+            return New-DTTactic { intro; autoProof }
+        }
+        foreach ($h in $context.Hypotheses) {
+            $type = $context.InferType($h.Variable)
+            if ($context.IsDefEq($type, $context.Target)) { return $context.Exact($h.Variable) }
+        }
+        $context.Fail('No evidence')
+    }
+}
+Invoke-DT -Tactics $extensions {
+    let trivial (P Prop) : (arr P P) = { intro h; splice finish }
+    let directId (P Prop) : (arr P P) = { direct }
+    let capture (P Prop) (Q Prop) : (arr P Q P) = { remember }
+    let staged (P Prop) (Q Prop) : (arr P Q P) = { autoProof }
+    type P : Prop = { A : P }
+    let fallback : P = { first { autoProof } { exact A } }
+}
+Assert-Rejected 'Unknown tactic' { let bad : Prop = { autoProof } }

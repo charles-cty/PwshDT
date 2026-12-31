@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Elaboration.ps1"
 . "$PSScriptRoot/Patterns.ps1"
 . "$PSScriptRoot/Tactic.ps1"
+. "$PSScriptRoot/Meta.ps1"
 . "$PSScriptRoot/Prelude.ps1"
 . "$PSScriptRoot/Logic.ps1"
 . "$PSScriptRoot/Verdict.ps1"
@@ -182,6 +183,8 @@ function Read-Name($name, $names, $explicit = $false) {
             return New-Node Hole $null
         }
     }
+    $capture = $captures[$name]
+    if ($capture -and $capture.Outer -eq $names[$name]) { return $capture.Term }
     $symbol = $names[$name]
     if (!$symbol) { throw "Unknown name $name" }
     if ($explicit -or $symbol.Kind -ne 'Const') { return $symbol }
@@ -368,6 +371,8 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
     $sites = @{}
+    $captures = @{}
+    if ($mode -ne 'Program') { $Tactics = @{} }
     $refining = $false
     $scripts = $null
     $entries = [Collections.Generic.List[object]]::new()
@@ -483,10 +488,10 @@ function Read-Program([scriptblock] $Program, $world, $names = $null, $mode = 'P
     return ,$entries
 }
 
-function Invoke-DT([scriptblock] $Program) {
+function Invoke-DT([scriptblock] $Program, [hashtable] $Tactics = @{}) {
     $world = @{}
     $entries = Read-Program $Program $world
     if ($entries.Count) { Invoke-Core $entries $world }
 }
 
-Export-ModuleMember -Function Invoke-DT, Get-DTVerdict
+Export-ModuleMember -Function Invoke-DT, Get-DTVerdict, New-DTTactic

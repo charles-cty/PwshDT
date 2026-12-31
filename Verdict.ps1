@@ -164,7 +164,7 @@ function Format-Verdict {
         '  Evaluation.ps1  Conversion, closures and reduction.'
         $primitives = $ordered.Where({ $seen[$_].Kind -like 'Quot*' })
         if ($primitives.Count) { "  Logic.ps1  Trusted quotient signatures for $($primitives -join ', ')." }
-        '  Spec and policy  Caller, PowerShell parser, PwshDT.psm1, Elaboration.ps1 and Verdict.ps1.'
+        '  Spec and policy  Caller, PowerShell parser, PwshDT.psm1, Elaboration.ps1, Tactic.ps1, Meta.ps1 and Verdict.ps1.'
         "  Host  PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version), $($PSVersionTable.OS) and hardware."
     )
     $lines -join [Environment]::NewLine

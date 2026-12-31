@@ -21,10 +21,9 @@ function Start-Choice($branches, $commit = $false) {
     for ($i = $branches.Count - 1; $i -ge 0; $i--) {
         $state.Work = @($branches[$i].Steps) + $rest
         if ($i) {
-            $choices.Push(@{
-                Work = $state.Work; Goals = $state.Goals
-                Mark = $trail.Count; Uses = $uses.Count
-            })
+            $state.Mark = $trail.Count
+            $state.Uses = $uses.Count
+            $choices.Push($state.Clone())
         }
     }
 }
@@ -87,13 +86,12 @@ function Invoke-Step($step) {
     $definitions = $current.Definitions
     $names = $current.Names.Clone()
     $target = $current.Target
+    $captures = $state.Captures
     $pending = [Collections.Generic.List[object]]::new()
     if ($op -cin 'assumption','constructor') {
         if ($n) { throw "Unexpected argument to $op" }
         $candidates = if ($op -eq 'assumption') {
-            $locals = @($scope.Keys)
-            [array]::Reverse($locals)
-            $locals
+            foreach ($hyp in Get-Hypotheses $scope) { $hyp.Variable }
         } else {
             $plan = Get-Elimination $target
             foreach ($ctor in $plan.Info.Constructors) { New-Application $ctor.Ref $plan.Params }
@@ -165,8 +163,18 @@ function Invoke-Step($step) {
             Assert-Equal (Get-TermType $refl $scope) $target -Solve
             $refl
         }
-        default { throw "Unknown tactic $op" }
+        splice {
+            if ($n -ne 1) { throw 'Expected splice name' }
+            $syntax = $Tactics[$words[1].Extent.Text]
+            if ($syntax -isnot [Tactic]) { throw 'Expected quoted tactic' }
+            return Add-Computation $syntax
+        }
+        default {
+            $arguments = @($words | Select-Object -Skip 1)
+            return Invoke-Extension $Tactics[$op] $arguments
+        }
     }
+    $state.Value = if ($op -eq 'intro') { $x } else { $proof }
     Set-Hole $current.Hole.Data Solution $proof
     $remaining = $pending.ToArray() + @($goals | Select-Object -Skip 1)
     $state.Goals = @($remaining.Where({ !$_.Hole.Data.Solution }))
@@ -180,7 +188,7 @@ function Invoke-Proof($script, $scope, $goal) {
     $pending = [Collections.Generic.List[object]]::new()
     $goal ??= New-Hole @($scope.Keys) $true
     $root = New-Goal $goal $scope $script.Names
-    $state = @{ Work = $script.Steps; Goals = $pending.ToArray() }
+    $state = @{ Work = $script.Steps; Goals = $pending.ToArray(); Captures = $captures; Value = $null }
     $fuel = 10000
     while ($true) {
         if (--$fuel -lt 0) { throw 'Proof search budget exhausted' }
@@ -195,6 +203,16 @@ function Invoke-Proof($script, $scope, $goal) {
             $state.Work = @($state.Work | Select-Object -Skip 1)
             switch ($step.Op) {
                 Call { Invoke-Step $step }
+                Then { Add-Computation (& $step.Run $state.Value) }
+                Bind {
+                    $end = @{ Op = 'Restore'; Captures = $state.Captures }
+                    $state.Captures = $state.Captures.Clone()
+                    foreach ($key in $step.Values.Keys) {
+                        $state.Captures[$key] = @{ Outer = $state.Goals[0].Names[$key]; Term = $step.Values[$key] }
+                    }
+                    $state.Work = $step.Steps + $end + $state.Work
+                }
+                Restore { $state.Captures = $step.Captures }
                 Cut { while ($choices.Count -gt $step.Depth) { $null = $choices.Pop() } }
                 Progress {
                     if ($state.Goals.Count -eq $step.Before.Count -and
