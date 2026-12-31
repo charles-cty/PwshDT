@@ -253,6 +253,7 @@ function Invoke-DT([scriptblock] $Program) {
         $file = $where.File ?? '<script>'
         throw "${file}:$($where.StartLineNumber):$($where.StartColumnNumber)  $($_.Exception.Message)"
     }
+    $scope = @{}
     $definitions = @{}
     $world = @{}
     $templates = @{}

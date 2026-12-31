@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Evaluation.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 . "$PSScriptRoot/Kernel.ps1"
+$scope = @{}
 $definitions = @{}
 
 # Independent readback by binding distance. Replace the free X in the

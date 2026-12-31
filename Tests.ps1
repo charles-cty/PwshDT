@@ -1,4 +1,5 @@
 #requires -Version 7.5
+param([string] $Lean)
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'PwshDT.psm1')
@@ -243,4 +244,5 @@ for ($i = 0; $i -lt $expected.Count; $i++) {
 if (![object]::ReferenceEquals($more[-3], $more[-2])) { throw 'Repeated global allocation' }
 if ($more[-1].Method.DeclaringType -ne $more[-2].Method.DeclaringType) { throw 'Separate assemblies' }
 if ($more[-2].Target.Length -ne 1 -or $null -ne $more[-1].Target) { throw 'Unexpected captures' }
+. "$PSScriptRoot/Differential.ps1"
 'All tests passed'

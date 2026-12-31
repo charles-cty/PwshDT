@@ -15,6 +15,17 @@ function Apply-Value($fn, $arg) {
 function Invoke-Eliminator($rule, $major, $minors) {
     $app = Get-Spine $major
     if ($app.Head.Kind -ne 'Const' -or $world[$app.Head.Data].Kind -ne 'Ctor') {
+        # K contracts a neutral proof only when the fieldless constructor
+        # at these parameters really has the major premise's indices.
+        $family = $world[$rule.Family]
+        if ($family.K) {
+            $type = Get-ValueType $major
+            if ($type) {
+                $plan = Get-Elimination $type
+                $target = (Get-Telescope $family.Constructors[0].Type $plan.Params).Tail
+                if (Test-Conversion (Get-Value $target) (Get-Value $type)) { return $minors[1] }
+            }
+        }
         return New-Node Elim $rule (@($major) + $minors)
     }
     $ctor = $world[$app.Head.Data]
@@ -70,8 +81,10 @@ function ConvertTo-Term($value) {
     if ($value.Kind -in 'Lambda','Product') {
         $kind = if ($value.Kind -eq 'Product') { 'Pi' } else { 'Lam' }
         $var = New-Node Var $value.Data.Binder.Data
+        $domain = ConvertTo-Term $value.Kids[0]
+        $scope = Add-Local $scope $var $domain
         $body = ConvertTo-Term (Open-Closure $value $var)
-        return New-Node $kind $var @((ConvertTo-Term $value.Kids[0]), $body)
+        return New-Node $kind $var @($domain, $body)
     }
     if (!$value.Kids.Length) { return $value }
     $kids = foreach ($child in $value.Kids) { ConvertTo-Term $child }
@@ -86,39 +99,77 @@ function Get-Head($term) {
     ConvertTo-Term (Get-Value $term)
 }
 
-# Conversion compares closures at the same fresh neutral. Only elaboration
-# supplies a solver. The kernel never assigns or accepts a metavariable.
-function Compare-Value($left, $right, $solve) {
-    if ($left -eq $right) { return }
-    if ($solve -and ($left.Kind -eq 'Meta' -or $right.Kind -eq 'Meta')) {
-        return Resolve-Equation (ConvertTo-Term $left) (ConvertTo-Term $right)
-    }
-    if ($left.Kind -eq $right.Kind) {
-        switch ($left.Kind) {
-            { $_ -in 'Sort','Const' } { if ($left.Data -eq $right.Data) { return } }
-            { $_ -in 'Lambda','Product' } {
-                Compare-Value $left.Kids[0] $right.Kids[0] $solve
-                $x = New-Node Var $left.Data.Binder.Data
-                Compare-Value (Open-Closure $left $x) (Open-Closure $right $x) $solve
-                return
-            }
-            { $_ -in 'App','Elim' } {
-                if ($left.Kind -eq 'Elim' -and ($left.Data.Family -ne $right.Data.Family -or
-                    $left.Data.Induct -ne $right.Data.Induct)) { break }
-                if ($left.Kids.Length -ne $right.Kids.Length) { break }
-                for ($i = 0; $i -lt $left.Kids.Length; $i++) {
-                    Compare-Value $left.Kids[$i] $right.Kids[$i] $solve
-                }
-                return
+# Read the type of an already checked value. During elaboration a neutral
+# head can still be a hole. Never solve an equation to make K applicable.
+function Get-ValueType($value) {
+    switch ($value.Kind) {
+        Var { $scope[$value] }
+        Const { $world[$value.Data].Type }
+        App {
+            $type = Get-ValueType $value.Kids[0]
+            if ($type) {
+                $fn = Get-Head $type
+                if ($fn.Kind -eq 'Pi') { $fn.Open((ConvertTo-Term $value.Kids[1])) }
             }
         }
+        Elim {
+            $type = Get-ValueType $value.Kids[0]
+            if ($type) {
+                $offset = $world[$value.Data.Family].Parameters.Length
+                Get-MotiveResult (ConvertTo-Term $value.Kids[1]) $offset (Get-Head $type) (ConvertTo-Term $value.Kids[0])
+            }
+        }
+        Lambda { Get-TermType (ConvertTo-Term $value) $scope }
     }
-    $actual = ConvertTo-Term $left
-    $expected = ConvertTo-Term $right
-    if ($actual.Kind -eq 'Var' -and $expected.Kind -eq 'Var' -and $actual.Data -ceq $expected.Data) {
-        throw "Type mismatch. Two different binders are named $actual"
+}
+
+# Like $definitions, $scope is local to the traversal. A neutral used to
+# open a closure needs a type for proof comparison and K under binders.
+function Test-Shape($left, $right, $solve) {
+    if ($right.Kind -eq 'Lambda') { $left, $right = $right, $left }
+    if ($left.Kind -eq 'Lambda' -or ($left.Kind -eq 'Product' -and $right.Kind -eq 'Product')) {
+        $domain = $left.Kids[0]
+        $eta = $right.Kind -ne $left.Kind
+        if ($eta) {
+            $type = Get-ValueType $right
+            if (!$type -or ($fn = Get-Head $type).Kind -ne 'Pi') { return $false }
+            $other = Get-Value $fn.Kids[0]
+        } else { $other = $right.Kids[0] }
+        if (!(Test-Conversion $domain $other $solve)) { return $false }
+        $x = New-Node Var $left.Data.Binder.Data
+        $scope = Add-Local $scope $x (ConvertTo-Term $domain)
+        $body = if ($eta) { Apply-Value $right $x } else { Open-Closure $right $x }
+        return Test-Conversion (Open-Closure $left $x) $body $solve
     }
-    throw "Type mismatch. Got $actual, expected $expected"
+    if ($left.Kind -ne $right.Kind) { return $false }
+    switch ($left.Kind) {
+        { $_ -in 'Sort','Const' } { return $left.Data -eq $right.Data }
+        { $_ -in 'App','Elim' } {
+            if ($left.Kind -eq 'Elim' -and ($left.Data.Family -ne $right.Data.Family -or
+                $left.Data.Induct -ne $right.Data.Induct)) { return $false }
+            if ($left.Kids.Length -ne $right.Kids.Length) { return $false }
+            for ($i = 0; $i -lt $left.Kids.Length; $i++) {
+                if (!(Test-Conversion $left.Kids[$i] $right.Kids[$i] $solve)) { return $false }
+            }
+            return $true
+        }
+    }
+    $false
+}
+
+function Test-Conversion($left, $right, $solve = $false) {
+    if ($left -eq $right) { return $true }
+    if ($solve -and ($left.Kind -eq 'Meta' -or $right.Kind -eq 'Meta')) {
+        Resolve-Equation (ConvertTo-Term $left) (ConvertTo-Term $right)
+        return $true
+    }
+    if (Test-Shape $left $right $solve) { return $true }
+    # A proof's type lives in Prop. Two propositions themselves live
+    # one universe higher, so this rule cannot equate arbitrary propositions.
+    $p = Get-ValueType $left
+    if (!$p -or (Get-Sort $p $scope) -ne 0) { return $false }
+    $q = Get-ValueType $right
+    $q -and (Test-Conversion (Get-Value $p) (Get-Value $q) $solve)
 }
 
 function Assert-Equal($left, $right, [switch] $Solve) {
@@ -127,5 +178,9 @@ function Assert-Equal($left, $right, [switch] $Solve) {
         $left.Kind -eq 'App' -and (Get-Head $left) -eq $left) {
         return Resolve-Equation $right $left
     }
-    if ($left -ne $right) { Compare-Value (Get-Value $left) (Get-Value $right) $Solve }
+    if ($left -eq $right -or (Test-Conversion (Get-Value $left) (Get-Value $right) $Solve)) { return }
+    if ($left.Kind -eq 'Var' -and $right.Kind -eq 'Var' -and $left.Data -ceq $right.Data) {
+        throw "Type mismatch. Two different binders are named $left"
+    }
+    throw "Type mismatch. Got $left, expected $right"
 }

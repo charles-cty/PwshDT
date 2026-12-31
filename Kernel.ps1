@@ -78,12 +78,15 @@ function Get-TermType($term, $scope, $erase = $null) {
                 throw 'Invalid eliminator'
             }
             $type = Get-TermType $parts[1] $scope
+            $outer = $scope
             foreach ($binder in $plan.Binders) {
                 if ($type.Kind -ne 'Pi') { throw 'Invalid motive' }
                 Assert-Equal $type.Kids[0] $binder.Domain
+                $scope = Add-Local $scope $binder.Variable $binder.Domain
                 $type = $type.Open($binder.Variable)
             }
             Assert-Elimination $plan (Get-SortLevel $type)
+            $scope = $outer
             foreach ($ctor in $ctors) {
                 $goal = Get-BranchType $ctor $plan.Params $parts[1] $term.Data.Induct
                 Assert-Equal (Get-TermType $parts[2 + $ctor.Tag] $scope $erase) $goal
@@ -183,6 +186,7 @@ function Complete-Family($family, $constructors) {
         }
     }
     foreach ($ctor in $ctors) { $world.Add($ctor.Ref.Data, $ctor) }
+    $info.K = !$info.Sort -and $ctors.Length -eq 1 -and $ctors[0].Arity -eq $params.Length
     $info.Constructors = $ctors
 }
 
