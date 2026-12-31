@@ -14,12 +14,15 @@ function Apply-Value($fn, $arg) {
 }
 
 function Invoke-Eliminator($rule, $major, $minors) {
+    $group = $world[$rule.Family].Group
+    if (!$rule.Induct) { $group = @($group[0]) }
+    $case = $group[$rule.Focus]
     $app = Get-Spine $major
     if ($app.Head.Kind -ne 'Const' -or $world[$app.Head.Data].Kind -ne 'Ctor') {
         # K contracts a neutral proof only when the fieldless constructor
         # at these parameters really has the major premise's indices.
-        $family = $world[$rule.Family]
-        if ($family.K) {
+        $family = $world[$case.Family.Data]
+        if ($family.K -and $group.Length -eq 1) {
             $type = Get-ValueType $major
             if ($type) {
                 $plan = Get-Elimination $type
@@ -29,15 +32,18 @@ function Invoke-Eliminator($rule, $major, $minors) {
         }
         return New-Node Elim $rule (@($major) + $minors)
     }
-    $ctor = $world[$app.Head.Data]
-    $branch = $minors[1 + $ctor.Tag]
+    $ctor = $case.Branches[$world[$app.Head.Data].Tag]
+    $start = $group.Length
+    for ($i = 0; $i -lt $rule.Focus; $i++) { $start += $group[$i].Branches.Length }
+    $branch = $minors[$start + $ctor.Tag]
     for ($i = $ctor.Offset; $i -lt $ctor.Arity; $i++) {
         $branch = Apply-Value $branch $app.Arguments[$i]
     }
     if ($rule.Induct) {
         foreach ($rec in $ctor.Recursive) {
             $child = $app.Arguments[$ctor.Offset + $rec.Index]
-            if (!$rec.Binders.Length) { $ih = Invoke-Eliminator $rule $child $minors }
+            $next = [Recursor]@{ Family = $rule.Family; Focus = $rec.Target; Induct = $true }
+            if (!$rec.Function) { $ih = Invoke-Eliminator $next $child $minors }
             else {
                 # Delay descent until the branch supplies all function arguments.
                 $env = @{}
@@ -46,11 +52,12 @@ function Invoke-Eliminator($rule, $major, $minors) {
                     $env[$type.Data] = $arg
                     $type = $type.Kids[1]
                 }
+                $field = (Get-Telescope $ctor.Type).Binders[$ctor.Offset + $rec.Index]
+                $path = Get-Telescope (ConvertTo-Term (Get-Value $field.Domain $env))
                 $call = New-Node Var recur
-                $env[$call] = New-Node Recur $rule $minors
-                $field = (Get-Telescope $ctor.Type).Binders[$ctor.Offset + $rec.Index].Variable
-                $value = New-Application $field @($rec.Binders.ForEach('Variable'))
-                $ih = Get-Value (New-Abstraction Lam $rec.Binders (New-Application $call $value)) $env
+                $env[$call] = New-Node Recur $next $minors
+                $value = New-Application $field.Variable @($path.Binders.ForEach('Variable'))
+                $ih = Get-Value (New-Abstraction Lam $path.Binders (New-Application $call $value)) $env
             }
             $branch = Apply-Value $branch $ih
         }
@@ -131,8 +138,9 @@ function Get-ValueType($value) {
         Elim {
             $type = Get-ValueType $value.Kids[0]
             if ($type) {
-                $offset = $world[$value.Data.Family].Parameters.Length
-                Get-MotiveResult (ConvertTo-Term $value.Kids[1]) $offset (Get-Head $type) (ConvertTo-Term $value.Kids[0])
+                $case = $world[$value.Data.Family].Group[$value.Data.Focus]
+                $offset = $case.Params.Length
+                Get-MotiveResult (ConvertTo-Term $value.Kids[1 + $value.Data.Focus]) $offset (Get-Head $type) (ConvertTo-Term $value.Kids[0])
             }
         }
         Lambda { Get-TermType (ConvertTo-Term $value) $scope }
@@ -163,7 +171,7 @@ function Test-Shape($left, $right, $solve) {
         Const { return $left.Data -eq $right.Data }
         { $_ -in 'App','Elim' } {
             if ($left.Kind -eq 'Elim' -and ($left.Data.Family -ne $right.Data.Family -or
-                $left.Data.Induct -ne $right.Data.Induct)) { return $false }
+                $left.Data.Focus -ne $right.Data.Focus -or $left.Data.Induct -ne $right.Data.Induct)) { return $false }
             if ($left.Kids.Length -ne $right.Kids.Length) { return $false }
             for ($i = 0; $i -lt $left.Kids.Length; $i++) {
                 if (!(Test-Conversion $left.Kids[$i] $right.Kids[$i] $solve)) { return $false }

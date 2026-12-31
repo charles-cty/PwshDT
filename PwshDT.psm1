@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Universes.ps1"
 . "$PSScriptRoot/Evaluation.ps1"
 . "$PSScriptRoot/Kernel.ps1"
+. "$PSScriptRoot/Inductive.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 
 # Keep the native AST and extents up to elaboration. Never invoke a user block.
@@ -78,13 +79,20 @@ function Read-Proof($block, $names) {
 function Read-Case($words, $names) {
     $major = Read-Expression $words[1] $names
     $motive = New-Node Hole $null
-    $info = @{ Constant = $true; Names = @(); Induct = $words[0].Extent.Text -ceq 'fold' }
+    $info = @{ Motives = $null; Constant = $true; Names = @(); Induct = $words[0].Extent.Text -ceq 'fold' }
     if ($words.Count -eq 4) {
         $result = $words[2]
         if ($result -is [ParenExpressionAst] -and $result.Pipeline.PipelineElements[0] -is [CommandAst] -and
-            $result.Pipeline.PipelineElements[0].GetCommandName() -ceq 'returns') {
+            $result.Pipeline.PipelineElements[0].GetCommandName() -cin 'returns','motives') {
             $info.Constant = $false
-            $motive = Read-Clause Lam (Read-Words $result.Pipeline) $names -Minimum 1
+            $clause = Read-Words $result.Pipeline
+            if ($clause[0].Extent.Text -ceq 'returns') { $motive = Read-Clause Lam $clause $names -Minimum 1 }
+            else {
+                $info.Motives = @{}
+                foreach ($arm in @(Read-Commands $clause[1].ScriptBlock)) {
+                    $info.Motives.Add($arm[0].Extent.Text, (Read-Clause Lam $arm $names -Minimum 1))
+                }
+            }
         } else { $motive = Read-Expression $result $names }
     } elseif ($words.Count -ne 3) { throw 'Expected a value, optional result type and branches' }
     $branches = @(foreach ($arm in @(Read-Commands $words[-1].ScriptBlock)) {
@@ -237,22 +245,43 @@ function Read-Expression($node, $names, [switch] $Explicit) {
     $result
 }
 
-function Add-Family($names, $name, $binders, $annotation, $block) {
-    $signature = Read-Abstraction Pi $binders $annotation $names
-    $family = New-Family $name (Expand-Core $signature).Term $binders.Length
-    $family.Data.Levels = @(Get-DeclaredLevels $world[$family.Data].Type)
-    $names.Add($name, $family)
-    $locals = $names.Clone()
-    $info = $world[$family.Data]
-    foreach ($param in $info.Parameters) { $locals[$param.Variable.Data] = $param.Variable }
-    $pending = @{ ($family.Data) = $true }
-    $constructors = @(foreach ($line in @(Read-Commands $block)) {
-        Assert-Name $line[0].Extent.Text
-        $type = Read-Clause Pi $line $locals
-        @{ Name = $line[0].Extent.Text; Type = (Expand-Core $type -scope $info.Scope).Term }
+function Add-Families($names, $lines) {
+    $headers = $names.Clone()
+    $pending = @{}
+    $block = @(foreach ($line in $lines) {
+        if ($line[0].Extent.Text -cne 'type' -or $line.Count -lt 6 -or
+            $line[-4].Extent.Text -cne ':' -or $line[-2].Extent.Text -cne '=') {
+            throw 'Expected an inductive family signature'
+        }
+        $name = $line[1].Extent.Text
+        Assert-Name $name
+        $binders = @($line | Select-Object -Skip 2 -First ($line.Count - 6))
+        $signature = Read-Abstraction Pi $binders $line[-3] $headers
+        $family = New-Family $name (Expand-Core $signature).Term $binders.Length
+        $names.Add($name, $family)
+        $pending[$family.Data] = $true
+        @{ Family = $family; Body = $line[-1].ScriptBlock }
     })
-    Complete-Family $family $constructors
-    foreach ($ctor in $info.Constructors) { $names.Add($ctor.Ref.Data.Name, $ctor.Ref) }
+    foreach ($item in $block) {
+        $locals = $names.Clone()
+        $info = $world[$item.Family.Data]
+        foreach ($param in $info.Parameters) { $locals[$param.Variable.Data] = $param.Variable }
+        $item.Constructors = @(foreach ($line in @(Read-Commands $item.Body)) {
+            Assert-Name $line[0].Extent.Text
+            $type = Read-Clause Pi $line $locals
+            @{ Name = $line[0].Extent.Text; Type = (Expand-Core $type -scope $info.Scope).Term }
+        })
+    }
+    $free = @(foreach ($item in $block) {
+        Get-FreeLevels $world[$item.Family.Data].Type
+        foreach ($ctor in $item.Constructors) { Get-FreeLevels $ctor.Type }
+    })
+    $levels = @($universes.Values.Where({ $_ -in $free }))
+    foreach ($item in $block) { $item.Family.Data.Levels = $levels }
+    Complete-Block $block
+    foreach ($item in $block) {
+        foreach ($ctor in $world[$item.Family.Data].Constructors) { $names.Add($ctor.Ref.Data.Name, $ctor.Ref) }
+    }
 }
 
 function Read-Program([scriptblock] $Program, $world) {
@@ -293,7 +322,15 @@ function Read-Program([scriptblock] $Program, $world) {
             }
             continue
         }
-        if ($command -cnotin 'type','let' -or $line.Count -lt 4 -or $line[-2].Extent.Text -cne '=') {
+        if ($command -ceq 'mutual') {
+            Add-Families $names @(Read-Commands $name.ScriptBlock)
+            continue
+        }
+        if ($command -ceq 'type') {
+            Add-Families $names (,$line)
+            continue
+        }
+        if ($command -cne 'let' -or $line.Count -lt 4 -or $line[-2].Extent.Text -cne '=') {
             throw 'Expected type, let, check or run'
         }
         $name = $name.Extent.Text
@@ -301,11 +338,6 @@ function Read-Program([scriptblock] $Program, $world) {
         $annotated = $line.Count -ge 6 -and $line[-4].Extent.Text -ceq ':'
         $count = $line.Count - 4 - 2 * [int]$annotated
         $binders = @($line | Select-Object -Skip 2 -First $count)
-        if ($command -ceq 'type') {
-            if (!$annotated) { throw 'Expected an inductive family signature' }
-            Add-Family $names $name $binders $line[-3] $line[-1].ScriptBlock
-            continue
-        }
         # Read the telescope once. For an annotated lambda the Pi type
         # supplies every domain during bidirectional checking.
         $locals = $names.Clone()

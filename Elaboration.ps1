@@ -70,29 +70,32 @@ function Expand-Reflexivity($goal) {
 
 function Expand-Case($term, $scope, $goal) {
     $major = Expand-Term $term.Kids[0] $scope
-    $plan = Get-Elimination $major.Type
     $surface = $term.Data
-    $ctors = $plan.Info.Constructors
-    if ($ctors.Length -ne $surface.Names.Length) { throw "Incomplete branches for $($plan.Family)" }
+    $family = (Get-Elimination $major.Type).Family
+    $rule = [Recursor]@{ Family = $family.Data; Induct = $surface.Induct }
+    $plan = Get-Plan $major.Type $rule
+    if ($plan.Branches.Length -ne $surface.Names.Length) { throw "Incomplete branches for $family" }
     $body = $term.Kids[1]
-    if ($surface.Constant) {
-        $result = if ($body.Kind -eq 'Hole') { $goal } else { (Expand-Term $body $scope).Term }
-        if (!$result) { throw 'Supply a result type for this match' }
-        $motive = New-Abstraction Lam $plan.Binders $result
-    } else {
-        # Check a dependent motive like any lambda. Only its result sort is unknown.
-        $expected = New-Abstraction Pi $plan.Binders (New-Hole @())
-        $motive = (Expand-Term $body $scope $expected).Term
-    }
-    $rule = [Recursor]@{ Family = $plan.Family.Data; Induct = $surface.Induct }
-    $branches = @(foreach ($ctor in $ctors) {
+    $motives = @(foreach ($case in $plan.Cases) {
+        if ($surface.Constant) {
+            $result = if ($body.Kind -eq 'Hole') { $goal } else { (Expand-Term $body $scope).Term }
+            if (!$result) { throw 'Supply a result type for this match' }
+            New-Abstraction Lam $case.Binders $result
+        } else {
+            if ($surface.Motives) { $body = $surface.Motives[$case.Family.Data.Name] }
+            if (!$body) { throw "Missing motive for $($case.Family)" }
+            $expected = New-Abstraction Pi $case.Binders (New-Hole @())
+            (Expand-Term $body $scope $expected).Term
+        }
+    })
+    $branches = @(foreach ($ctor in $plan.Branches) {
         $index = [array]::IndexOf($surface.Names, $ctor.Ref.Data.Name)
         if ($index -lt 0) { throw "Expected branch $($ctor.Ref)" }
-        $target = Get-BranchType $ctor $plan.Params $motive $rule.Induct
+        $target = Get-BranchType $ctor $plan $motives $rule.Induct
         (Expand-Term $term.Kids[2 + $index] $scope $target).Term
     })
-    $core = New-Node Elim $rule (@($major.Term, $motive) + $branches)
-    $result = Get-MotiveResult $motive $plan.Params.Length $plan.Type $major.Term
+    $core = New-Node Elim $rule (@($major.Term) + $motives + $branches)
+    $result = Get-MotiveResult $motives[0] $plan.Params.Length $plan.Type $major.Term
     @{ Term = $core; Type = $result }
 }
 

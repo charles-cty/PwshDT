@@ -108,7 +108,7 @@ function Set-Levels($term, $map) {
     $data = $term.Data
     if ($term.Kind -eq 'Elim') {
         $family = Set-Levels (New-Node Const $data.Family) $map
-        $data = [Recursor]@{ Family = $family.Data; Induct = $data.Induct }
+        $data = [Recursor]@{ Family = $family.Data; Focus = $data.Focus; Induct = $data.Induct }
     }
     $kids = foreach ($kid in $term.Kids) { Set-Levels $kid $map }
     New-Node $term.Kind $data $kids
@@ -135,21 +135,29 @@ function Get-Instance($symbol, $levels) {
         return $world[$family.Data].Constructors[$decl.Tag].Ref
     }
     if ($null -eq $decl.Constructors) { throw 'Nonuniform recursive universe' }
-    $type = Set-Levels $decl.Type $map
-    $family = New-Family $symbol.Name $type $decl.Parameters.Length
-    $family.Data.Origin = $symbol
-    $family.Data.Levels = $levels
-    $map[$symbol] = $family
-    $entries = @(foreach ($ctor in $decl.Constructors) {
-        $body = $ctor.Type
-        foreach ($p in $decl.Parameters) { $body = $body.Kids[1] }
-        @{ Name = $ctor.Ref.Data.Name; Type = Set-Levels $body $map }
+    $block = @(foreach ($item in $decl.Block) {
+        $origin = $item.Family.Data
+        $info = $world[$origin]
+        $type = Set-Levels $info.Type $map
+        $family = New-Family $origin.Name $type $info.Parameters.Length
+        $family.Data.Origin = $origin
+        $family.Data.Levels = $levels
+        $map[$origin] = $family
+        @{ Family = $family; Source = $item }
     })
-    Complete-Family $family $entries
-    foreach ($ctor in $world[$family.Data].Constructors) {
-        $ctor.Ref.Data.Origin = $decl.Constructors[$ctor.Tag].Ref.Data
+    foreach ($item in $block) {
+        $item.Constructors = @(foreach ($entry in $item.Source.Constructors) {
+            @{ Name = $entry.Name; Type = Set-Levels $entry.Type $map }
+        })
     }
-    $family
+    Complete-Block $block
+    foreach ($item in $block) {
+        $original = $world[$item.Family.Data.Origin]
+        foreach ($ctor in $world[$item.Family.Data].Constructors) {
+            $ctor.Ref.Data.Origin = $original.Constructors[$ctor.Tag].Ref.Data
+        }
+    }
+    $map[$symbol]
 }
 
 # Infer levels from arguments whose expected type is Sort u or Type u.

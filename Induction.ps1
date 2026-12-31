@@ -36,3 +36,39 @@ $values = Invoke-DT {
     run (count 3)
 }
 if (($values -join ' ') -cne '(S (S Z)) (S (S (S Z)))') { throw 'Wrong recursive result' }
+
+# A mutual block can start its fold at either family. A nested fold
+# also supplies a motive for the container and a branch per constructor.
+$values = Invoke-DT {
+    universe u
+    type N : Type = { Z : N; S (n N) : N }
+    type Eq (A Type) (x A) : (arr A Prop) = { Refl : (Eq A x x) }
+    mutual {
+        type T (A (Type u)) : (Type u) = { Leaf (x A) : (T A); Join (p (F A)) : (T A) }
+        type F (A (Type u)) : (Type u) = { Single (t (T A)) : (F A) }
+    }
+    let first (A (Type u)) (t (T A)) : A = (fold t { Leaf a => a; Join f ih => ih; Single t ih => ih })
+    let firstN = (first N (Join N (Single N (Leaf N Z))))
+    let ok : (Eq N firstN Z) = { rfl }
+    run firstN
+    type List (A Type) : Type = { Nil : (List A); Cons (x A) (xs (List A)) : (List A) }
+    type Tree : Type = { Node (xs (List Tree)) : Tree }
+    let tip = (Node (Nil Tree))
+    let t = (Node (Cons Tree tip (Nil Tree)))
+    let copy (t Tree) : Tree = (fold t (motives { Tree x => Tree; List xs => (List Tree) }) {
+        Node xs ys => (Node ys)
+        Nil => (Nil Tree)
+        Cons h tail i j => (Cons Tree i j)
+    })
+    let same : (Eq Tree (copy t) t) = { rfl }
+    run (copy t)
+}
+if (($values -join ' ') -cne 'Z (Node (Cons (Node Nil) Nil))') { throw 'Wrong mutual or nested fold' }
+
+Assert-Rejected 'strictly positive' {
+    mutual { type A : Type = { Mk (f (arr B A)) : A }; type B : Type = { C (a A) : B } }
+}
+Assert-Rejected 'strictly positive' {
+    type Box (A Type) : Type = { Mk (f (arr A A)) : (Box A) }
+    type D : Type = { Pack (d (Box D)) : D }
+}

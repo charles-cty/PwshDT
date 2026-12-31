@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Evaluation.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
 . "$PSScriptRoot/Kernel.ps1"
+. "$PSScriptRoot/Inductive.ps1"
 $scope = @{}
 $definitions = @{}
 

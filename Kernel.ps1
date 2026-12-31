@@ -71,32 +71,32 @@ function Get-TermType($term, $scope, $erase = $null) {
             $result.Copy(@{ ($term.Data) = $parts[0] }, $false)
         }
         Elim {
-            $plan = Get-Elimination (Get-TermType $parts[0] $scope $erase)
-            $ctors = $plan.Info.Constructors
-            if ($term.Data.Family -ne $plan.Family.Data -or $parts.Length -ne 2 + $ctors.Length) {
-                throw 'Invalid eliminator'
+            $type = Get-TermType $parts[0] $scope $erase
+            $plan = Get-Plan $type $term.Data $parts[1]
+            $count = $plan.Cases.Length
+            if ($parts.Length -ne 1 + $count + $plan.Branches.Length) { throw 'Invalid eliminator' }
+            $motives = $parts[1..$count]
+            $levels = @(foreach ($case in $plan.Cases) {
+                $level = Get-MotiveLevel $motives[$case.Index] $case $scope
+                if ($level -and !$case.Info.Sort -and $case.Info.Constructors.Length -and
+                    (!$case.Info.Singleton -or $count -gt 1)) {
+                    throw 'Cannot eliminate this proposition into data'
+                }
+                $level
+            })
+            if ($count -gt 1 -and $term.Data.Induct) {
+                foreach ($other in $levels) {
+                    if ([bool]$other -ne [bool]$levels[0]) { throw 'Incompatible computational motives' }
+                }
             }
-            $type = Get-TermType $parts[1] $scope
-            $outer = $scope
-            foreach ($binder in $plan.Binders) {
-                if ($type.Kind -ne 'Pi') { throw 'Invalid motive' }
-                Assert-Equal $type.Kids[0] $binder.Domain
-                $scope = Add-Local $scope $binder.Variable $binder.Domain
-                $type = $type.Open($binder.Variable)
+            foreach ($ctor in $plan.Branches) {
+                $goal = Get-BranchType $ctor $plan $motives $term.Data.Induct
+                Assert-Equal (Get-TermType $parts[$ctor.Position] $scope $erase) $goal
             }
-            $level = Get-SortLevel $type
-            $scope = $outer
-            if ($level -and !$plan.Info.Sort -and $ctors.Length -and !$plan.Info.Singleton) {
-                throw 'Cannot eliminate this proposition into data'
-            }
-            foreach ($ctor in $ctors) {
-                $goal = Get-BranchType $ctor $plan.Params $parts[1] $term.Data.Induct
-                Assert-Equal (Get-TermType $parts[2 + $ctor.Tag] $scope $erase) $goal
-            }
-            if ($null -ne $erase -and $level) {
+            if ($null -ne $erase -and $levels[$term.Data.Focus]) {
                 $erase[$term] = Get-BranchCode $plan $term $scope $erase
             }
-            Get-MotiveResult $parts[1] $plan.Params.Length $plan.Type $parts[0]
+            Get-MotiveResult $motives[$term.Data.Focus] $plan.Params.Length $plan.Type $parts[0]
         }
         default { throw "Invalid Core node $($term.Kind)" }
     }
@@ -144,22 +144,22 @@ function New-Family($name, $signature, $offset) {
     $family
 }
 
-function Assert-FamilyUse($family, $params, $type) {
+function Assert-FamilyUse($family, $params, $type, $block) {
     $app = Get-Spine $type
-    if ($app.Head -ne $family -or $app.Arguments.Length -ne $world[$family.Data].Arity) {
+    if ($app.Head.Kind -ne 'Const' -or $app.Head.Data -ne $family.Data -or $app.Arguments.Length -ne $world[$family.Data].Arity) {
         throw "Expected a fully applied $family in a strictly positive position"
     }
     for ($i = 0; $i -lt $params.Length; $i++) {
         if ($app.Arguments[$i] -ne $params[$i]) { throw "Nonuniform parameter of $family" }
     }
     foreach ($argument in $app.Arguments) {
-        if ($argument.Mentions($family.Data)) { throw "Recursive occurrence in an index of $family" }
+        if (Test-Occurrence $argument $block) { throw "Recursive occurrence in an index of $family" }
     }
 }
 
 # Check each field once in the context of the family parameters and
 # preceding fields. Do not expose any constructor until the whole block passes.
-function Complete-Family($family, $constructors) {
+function Read-Constructors($family, $constructors, $block) {
     $info = $world[$family.Data]
     if ($null -ne $info.Constructors) { throw "Already defined $family" }
     $params = @($info.Parameters.ForEach('Variable'))
@@ -168,7 +168,6 @@ function Complete-Family($family, $constructors) {
     foreach ($entry in $constructors) {
         $tel = Get-Telescope $entry.Type
         $locals = $info.Scope
-        $recursive = @()
         $fields = @()
         $slot = 0
         $result = (Get-Spine $tel.Tail).Arguments
@@ -177,15 +176,6 @@ function Complete-Family($family, $constructors) {
             $level = Get-Sort $field $locals
             if ($info.Sort -and !(Test-Bound $level $info.Sort)) {
                 throw "Constructor field $field exceeds the universe of $family"
-            }
-            if ($field.Mentions($family.Data)) {
-                # The family may occur only in the result of a function field.
-                $path = Get-Telescope $field
-                foreach ($arg in $path.Binders) {
-                    if ($arg.Domain.Mentions($family.Data)) { throw 'Expected a strictly positive field' }
-                }
-                Assert-FamilyUse $family $params $path.Tail
-                $recursive += @{ Index = $fields.Length; Binders = $path.Binders }
             }
             # A field is erased (-1), stored in a data slot, or recovered
             # from a literal index of a single-constructor proposition.
@@ -202,7 +192,7 @@ function Complete-Family($family, $constructors) {
             $locals = Add-Local $locals $binder.Variable $field
         }
         $null = Get-Sort $tel.Tail $locals
-        Assert-FamilyUse $family $params $tel.Tail
+        Assert-FamilyUse $family $params $tel.Tail $block
         $ctors += @{
             Kind = 'Ctor'
             Ref = New-Node Const ([Symbol]::new($entry.Name, $family.Data.Levels))
@@ -211,13 +201,11 @@ function Complete-Family($family, $constructors) {
             Tag = $ctors.Length
             Offset = $params.Length
             Fields = $fields
-            Recursive = $recursive
             Arity = $locals.Count
         }
     }
-    foreach ($ctor in $ctors) { $world.Add($ctor.Ref.Data, $ctor) }
     $info.K = !$info.Sort -and $ctors.Length -eq 1 -and $ctors[0].Arity -eq $params.Length
-    $info.Constructors = $ctors
+    $info.Pending = $ctors
 }
 
 # The motive takes the indices, then the value. A branch must produce
@@ -227,7 +215,9 @@ function Get-MotiveResult($motive, $offset, $type, $value) {
     New-Application $motive ($indices + $value)
 }
 
-function Get-BranchType($ctor, $params, $motive, $fold) {
+function Get-BranchType($ctor, $plan, $motives, $fold) {
+    $params = $plan.Cases[$ctor.Owner].Params
+    $motive = $motives[$ctor.Owner]
     $tel = Get-Telescope $ctor.Type $params
     $fields = $tel.Binders
     $arguments = @($fields.ForEach('Variable'))
@@ -238,7 +228,8 @@ function Get-BranchType($ctor, $params, $motive, $fold) {
             $field = $fields[$rec.Index]
             $path = Get-Telescope $field.Domain
             $child = New-Application $field.Variable @($path.Binders.ForEach('Variable'))
-            $resultType = Get-MotiveResult $motive $params.Length $path.Tail $child
+            $target = $plan.Cases[$rec.Target]
+            $resultType = Get-MotiveResult $motives[$rec.Target] $target.Params.Length $path.Tail $child
             $ih = New-Abstraction Pi $path.Binders $resultType
             $fields += @{ Variable = New-Node Var ih; Domain = $ih }
         }
@@ -265,13 +256,17 @@ function Get-Elimination($type) {
         Family = $family
         Info = $info
         Params = $params
+        Index = 0
+        Start = 0
         Binders = $indices + @{ Variable = New-Node Var major; Domain = $major }
     }
 }
 
 # A singleton proof has no runtime representation. Its indices supply
 # the data arguments of the sole branch, including recursive calls on Acc.
-function Get-RuntimeMajor($info, $value, $type, $scope, $erase) {
+function Get-RuntimeMajor($case, $value, $type, $scope, $erase) {
+    $info = $case.Info
+    if ($case.Start) { return New-Node Shift $case.Start $value }
     if ($info.Sort -or !$info.Constructors.Length) { return $value }
     $argsAt = (Get-Spine $type).Arguments
     $ctor = $info.Constructors[0]
@@ -288,9 +283,9 @@ function Get-RuntimeMajor($info, $value, $type, $scope, $erase) {
 # The emitter only needs ordinary closures and a reference to the fold.
 function Get-BranchCode($plan, $term, $scope, $erase) {
     $self = New-Node Var recur
-    $major = Get-RuntimeMajor $plan.Info $term.Kids[0] $plan.Type $scope $erase
-    $branches = @(foreach ($ctor in $plan.Info.Constructors) {
-        $tel = Get-Telescope $ctor.Type $plan.Params
+    $major = Get-RuntimeMajor $plan.Cases[$term.Data.Focus] $term.Kids[0] $plan.Type $scope $erase
+    $branches = @(foreach ($ctor in $plan.Branches) {
+        $tel = Get-Telescope $ctor.Type $plan.Cases[$ctor.Owner].Params
         $slots = @{}
         $locals = $scope.Clone()
         $argsAt = @($tel.Binders.ForEach('Variable'))
@@ -307,12 +302,12 @@ function Get-BranchCode($plan, $term, $scope, $erase) {
                     if (Test-Logical $b.Domain $inner) { $erase[$b.Variable] = $true }
                 }
                 $child = New-Application $argsAt[$rec.Index] @($path.Binders.ForEach('Variable'))
-                $arg = Get-RuntimeMajor $plan.Info $child $path.Tail $inner $erase
+                $arg = Get-RuntimeMajor $plan.Cases[$rec.Target] $child $path.Tail $inner $erase
                 $argsAt += New-Abstraction Lam $path.Binders (New-Application $self $arg)
             }
         }
-        $body = New-Application $term.Kids[2 + $ctor.Tag] $argsAt
-        @{ Tag = $ctor.Tag; Slots = $slots; Body = $body }
+        $body = New-Application $term.Kids[$ctor.Position] $argsAt
+        @{ Tag = $ctor.Position - 1 - $plan.Cases.Length; Slots = $slots; Body = $body }
     })
     @{ Major = $major; Self = $self; Branches = $branches }
 }

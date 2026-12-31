@@ -41,6 +41,7 @@ class Hole {
 class Recursor {
     [Symbol] $Family
     [bool] $Induct
+    [int] $Focus
 }
 
 # A binder holds a variable node, its domain (or let value) and its body.

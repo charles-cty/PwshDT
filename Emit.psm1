@@ -15,6 +15,12 @@ class DtValue {
         $this.Fields = $fields
     }
 
+    # Constructor tags are local to a family. A mutual fold uses one
+    # switch over the disjoint union of the families.
+    [DtValue] Shift([int] $offset) {
+        return [DtValue]::new($this.Tag + $offset, $this.Name, $this.Fields)
+    }
+
     [string] ToString() {
         $visible = $this.Fields.Where({ $null -ne $_ })
         if (!$visible.Count) { return $this.Name }
@@ -130,6 +136,12 @@ class Emitter {
             }
             Null { $il.Emit([OpCodes]::Ldnull) }
             Const { $il.Emit([OpCodes]::Ldsfld, $this.Global($term.Data)) }
+            Shift {
+                $this.Emit($frame, $parts[0])
+                $il.Emit([OpCodes]::Castclass, [DtValue])
+                $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data)
+                $il.Emit([OpCodes]::Callvirt, [DtValue].GetMethod('Shift'))
+            }
             Pack {
                 $il.Emit([OpCodes]::Ldc_I4, [int]$term.Data.Tag)
                 $il.Emit([OpCodes]::Ldstr, [string]$term.Data.Ref.Data.Name)
