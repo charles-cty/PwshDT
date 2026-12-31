@@ -47,34 +47,104 @@ function Get-ValueType([type] $base) {
     $node
 }
 
-# Hide erased operands when printing. OfType<object> skips null slots.
+# Emit an iterative preorder printer. Each node leaves its children and
+# closing parenthesis on the stack, in reverse order. Nulls are erased.
 function Add-ValueDisplay($value, $fields) {
     $show = $value.DefineMethod('ToString', 'Public,Virtual', [string], [type[]]@())
     $il = $show.GetILGenerator()
-    $argsText = $il.DeclareLocal([string])
-    $atom = $il.DefineLabel()
-    $join = [string].GetMethods().Where({
-        $_.Name -eq 'Join' -and $_.IsGenericMethod -and $_.GetParameters()[0].ParameterType -eq [string]
-    })[0]
-    $il.Emit([OpCodes]::Ldstr, ' ')
+    $stack = [Collections.Generic.Stack[object]]
+    $push = $stack.GetMethod('Push')
+    $pop = $stack.GetMethod('Pop')
+    $append = [Text.StringBuilder].GetMethod('Append', [type[]]@([object]))
+    $pending = $il.DeclareLocal($stack)
+    $item = $il.DeclareLocal([object])
+    $node = $il.DeclareLocal($value)
+    $kids = $il.DeclareLocal([object[]])
+    $index = $il.DeclareLocal([int])
+    $visit = $il.DefineLabel()
+    $write = $il.DefineLabel()
+    $child = $il.DefineLabel()
+    $name = $il.DefineLabel()
+
+    # Keep the builder on the evaluation stack throughout the loop.
+    $il.Emit([OpCodes]::Newobj, [Text.StringBuilder].GetConstructor([type[]]@()))
+    $il.Emit([OpCodes]::Newobj, $stack.GetConstructor([type[]]@()))
+    $il.Emit([OpCodes]::Stloc, $pending)
+    $il.Emit([OpCodes]::Ldloc, $pending)
     $il.Emit([OpCodes]::Ldarg_0)
+    $il.Emit([OpCodes]::Callvirt, $push)
+    $il.MarkLabel($visit)
+    $il.Emit([OpCodes]::Ldloc, $pending)
+    $il.Emit([OpCodes]::Callvirt, $pop)
+    $il.Emit([OpCodes]::Stloc, $item)
+    $il.Emit([OpCodes]::Ldloc, $item)
+    $il.Emit([OpCodes]::Isinst, $value)
+    $il.Emit([OpCodes]::Stloc, $node)
+    $il.Emit([OpCodes]::Ldloc, $node)
+    $il.Emit([OpCodes]::Brfalse, $write)
+
+    $il.Emit([OpCodes]::Ldloc, $node)
     $il.Emit([OpCodes]::Ldfld, $fields.Fields)
     $il.Emit([OpCodes]::Call, [Linq.Enumerable].GetMethod('OfType').MakeGenericMethod([object]))
-    $il.Emit([OpCodes]::Call, $join.MakeGenericMethod([object]))
-    $il.Emit([OpCodes]::Stloc, $argsText)
-    $il.Emit([OpCodes]::Ldloc, $argsText)
-    $il.Emit([OpCodes]::Call, [string].GetMethod('IsNullOrEmpty'))
-    $il.Emit([OpCodes]::Brtrue, $atom)
-    $il.Emit([OpCodes]::Ldstr, '({0} {1})')
-    $il.Emit([OpCodes]::Ldarg_0)
+    $il.Emit([OpCodes]::Call, [Linq.Enumerable].GetMethod('ToArray').MakeGenericMethod([object]))
+    $il.Emit([OpCodes]::Stloc, $kids)
+    $il.Emit([OpCodes]::Ldloc, $kids)
+    $il.Emit([OpCodes]::Ldlen)
+    $il.Emit([OpCodes]::Conv_I4)
+    $il.Emit([OpCodes]::Stloc, $index)
+    $il.Emit([OpCodes]::Ldloc, $index)
+    $il.Emit([OpCodes]::Brfalse, $name)
+    $il.Emit([OpCodes]::Ldstr, '(')
+    $il.Emit([OpCodes]::Callvirt, $append)
+    $il.Emit([OpCodes]::Ldloc, $pending)
+    $il.Emit([OpCodes]::Ldstr, ')')
+    $il.Emit([OpCodes]::Callvirt, $push)
+    $il.MarkLabel($child)
+    $il.Emit([OpCodes]::Ldloc, $pending)
+    $il.Emit([OpCodes]::Ldloc, $kids)
+    $il.Emit([OpCodes]::Ldloc, $index)
+    $il.Emit([OpCodes]::Ldc_I4_1)
+    $il.Emit([OpCodes]::Sub)
+    $il.Emit([OpCodes]::Dup)
+    $il.Emit([OpCodes]::Stloc, $index)
+    $il.Emit([OpCodes]::Ldelem_Ref)
+    $il.Emit([OpCodes]::Callvirt, $push)
+    $il.Emit([OpCodes]::Ldloc, $pending)
+    $il.Emit([OpCodes]::Ldstr, ' ')
+    $il.Emit([OpCodes]::Callvirt, $push)
+    $il.Emit([OpCodes]::Ldloc, $index)
+    $il.Emit([OpCodes]::Brtrue, $child)
+
+    $il.MarkLabel($name)
+    $il.Emit([OpCodes]::Ldloc, $node)
     $il.Emit([OpCodes]::Ldfld, $fields.Name)
-    $il.Emit([OpCodes]::Ldloc, $argsText)
-    $il.Emit([OpCodes]::Call, [string].GetMethod('Format', [type[]]@([string], [object], [object])))
+    $il.Emit([OpCodes]::Stloc, $item)
+    $il.MarkLabel($write)
+    $il.Emit([OpCodes]::Ldloc, $item)
+    $il.Emit([OpCodes]::Callvirt, $append)
+    $il.Emit([OpCodes]::Ldloc, $pending)
+    $il.Emit([OpCodes]::Callvirt, $stack.GetProperty('Count').GetMethod)
+    $il.Emit([OpCodes]::Brtrue, $visit)
+    $il.Emit([OpCodes]::Callvirt, [object].GetMethod('ToString'))
     $il.Emit([OpCodes]::Ret)
-    $il.MarkLabel($atom)
-    $il.Emit([OpCodes]::Ldarg_0)
-    $il.Emit([OpCodes]::Ldfld, $fields.Name)
-    $il.Emit([OpCodes]::Ret)
+}
+
+# Count uses along one execution path. Mutually exclusive arms can
+# each keep a single tail call without forcing the child on entry.
+function Get-Uses($term, $var, $erase) {
+    if ($erase[$term] -is [bool]) { return 0 }
+    if ($term -eq $var) { return 1 }
+    if ($term.Kind -eq 'Elim') {
+        $layout = $erase[$term]
+        $most = 0
+        foreach ($branch in $layout.Branches) {
+            $most = [Math]::Max($most, (Get-Uses $branch.Arm $var $erase))
+        }
+        return $most + (Get-Uses $layout.Major $var $erase)
+    }
+    $count = 0
+    foreach ($kid in $term.Kids) { $count += Get-Uses $kid $var $erase }
+    $count
 }
 
 # Each lambda is a static method (environment, argument) -> object.
@@ -319,17 +389,19 @@ class Emitter {
                 $this.Field($il, $branch.Slots[$var])
                 $il.Emit([OpCodes]::Stloc, $local)
             }
-            # Do not evaluate the induction hypotheses on entry. Bind the
-            # arm parameters to their operands so a final recursive call
-            # stays in tail position, even under a nested match or lambda.
+            # Share repeated induction results with a let. Leave a single
+            # use in place so a recursive call can stay in tail position.
+            $shared = @()
             $arm = $branch.Arm
             foreach ($arg in $branch.Arguments) {
                 if ($arm.Kind -eq 'Lam') {
-                    $frame.Inline[$arm.Data] = $arg
+                    if ($arg.Kind -ne 'Var' -and (Get-Uses $arm.Kids[1] $arm.Data $frame.Erase) -gt 1) {
+                        $shared += @{ Variable = $arm.Data; Domain = $arg }
+                    } else { $frame.Inline[$arm.Data] = $arg }
                     $arm = $arm.Kids[1]
                 } else { $arm = New-Application $arm $arg }
             }
-            $this.Emit($frame, $arm, $true)
+            $this.Emit($frame, (New-Abstraction Let $shared $arm), $true)
             $il.Emit([OpCodes]::Ret)
         }
     }

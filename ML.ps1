@@ -76,8 +76,10 @@ $values = Invoke-DT {
     })
     run (root (build Z))
     run (last (build Z) Z)
+    run (build Z)
 }
-if (($values -join ' ') -cne 'Z (S Z)') { throw 'Incorrect tail recursion' }
+if (($values[0..1] -join ' ') -cne 'Z (S Z)') { throw 'Incorrect tail recursion' }
+if ($values[2].ToString().Length -ne 4 * 262144 + 1) { throw 'Incomplete deep output' }
 
 # Construct and inspect a shared node on a CLR worker with no runspace.
 $zero, $step = Invoke-DT {
@@ -111,3 +113,12 @@ $expected = @(
     'true', '(Pair (Some Z) (Some true))'
 )
 if (($values -join ' ') -cne ($expected -join ' ')) { throw "Wrong prelude results $values" }
+
+# Inlining both occurrences of ih would take 2^32 recursive calls.
+$shared = Invoke-DT {
+    use Prelude
+    let first (x Nat) (y Nat) = x
+    let copy (x Nat) = (fold x { Z => Z; S k ih => (S (first ih ih)) })
+    run (copy 32)
+}
+if ($shared.ToString().Length -ne 129) { throw 'Wrong shared fold' }
