@@ -62,11 +62,12 @@ function Test-Target($name, $target) {
 function Get-DTVerdict {
     param(
         [Parameter(Mandatory)] [scriptblock] $Spec,
-        [Parameter(Mandatory)] [scriptblock] $Solution,
+        [Parameter(Mandatory)] [object] $Solution,
         [string[]] $AllowedAxioms = @(),
-        [scriptblock] $Bridge
+        [scriptblock] $Bridge,
+        [string[]] $ModulePath = @()
     )
-    $units = New-Units @()
+
     $world = @{}
     $scope = $definitions = @{}
     $trusted = [hashtable]::new([StringComparer]::Ordinal)
@@ -77,6 +78,7 @@ function Get-DTVerdict {
     $status = 'ERROR'
     $reason = $null
     try {
+        $units = New-Units $ModulePath
         $null = Read-Program $Spec $world $trusted Spec $targets
         if (!$targets.Count) { throw 'Expected at least one theorem in Spec' }
         foreach ($name in $targets.Keys) {
@@ -91,7 +93,13 @@ function Get-DTVerdict {
 
         $stage = 'Solution'
         $answers = $trusted.Clone()
-        $null = Read-Program $Solution $world $answers Solution
+        if ($Solution -is [scriptblock]) {
+            $null = Read-Program $Solution $world $answers Solution
+        } elseif ($Solution -is [string] -or $Solution -is [IO.FileInfo]) {
+            $file = (Resolve-Path -LiteralPath $Solution).ProviderPath
+            $units.Paths += [IO.Path]::GetDirectoryName($file)
+            Import-Unit '' $answers -file $file
+        } else { throw 'Expected a script block or assembly path' }
         if ($Bridge) {
             $stage = 'Bridge'
             $adapters = $answers.Clone()
@@ -105,7 +113,8 @@ function Get-DTVerdict {
         $stage = 'Axiom policy'
     } catch {
         $ex = $_.Exception
-        if ($stage -ne 'Spec' -and ($ex -is [IO.InvalidDataException] -or $ex -is [ProofFailure] -or
+        if ($stage -ne 'Spec' -and (($stage -eq 'Solution' -and $Solution -isnot [scriptblock]) -or
+            $ex -is [IO.InvalidDataException] -or $ex -is [ProofFailure] -or
             ($ex -is [Management.Automation.RuntimeException] -and $ex.WasThrownFromThrowStatement) -or
             $ex -is [ArgumentException])) { $status = 'REJECTED' }
         $reason = $ex.Message -replace '[\r\n]+',' '
@@ -165,6 +174,9 @@ function Format-Verdict {
         '  Evaluation.ps1  Conversion, closures and reduction.'
         $primitives = $ordered.Where({ $seen[$_].Kind -like 'Quot*' })
         if ($primitives.Count) { "  Logic.ps1  Trusted quotient signatures for $($primitives -join ', ')." }
+        if ($Solution -isnot [scriptblock] -or $ModulePath.Count) {
+            '  Module replay  Modules.ps1, Codec.ps1, PEReader and the built-in libraries used above.'
+        }
         '  Spec and policy  Caller, PowerShell parser, PwshDT.psm1, Elaboration.ps1, Tactic.ps1, Meta.ps1 and Verdict.ps1.'
         "  Host  PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version), $($PSVersionTable.OS) and hardware."
     )

@@ -40,6 +40,45 @@ try {
     }
     $out = & (Join-Path $PSHOME pwsh) -NoProfile -CommandWithArgs $child.ToString() $PSScriptRoot $dir
     if ($LASTEXITCODE -or $out -cne '(S (S (S (S Z)))) (S (S (S Z))) (S (S Z))') { throw "Cross-process import failed $out" }
+
+    function Assert-Report($status, $report) {
+        if ($report -cnotmatch "^Verdict  $status\b") { throw $report }
+    }
+    $spec = { theorem helper (P Prop) : (arr P P) }
+    Assert-Report ACCEPTED (Get-DTVerdict $spec $lib)
+    $stronger = { theorem helper (P Prop) (Q Prop) : (arr P Q P) }
+    Assert-Report REJECTED (Get-DTVerdict $stronger $base)
+    $bridge = {
+        let helper (h (pi (P Prop) (arr P P))) (P Prop) (Q Prop) (p P) (q Q) : P = (h P p)
+    }
+    Assert-Report ACCEPTED (Get-DTVerdict $stronger $base -Bridge $bridge)
+
+    # A compiled proof must check without loading the generator or its assembly.
+    $answer = Join-Path $dir Answer.dll
+    $null = Export-DTModule Answer $answer -Tactics @{ host = { New-DTTactic { intros; assumption } } } {
+        opaque helper (P Prop) : (arr P P) = { host }
+    }
+    Assert-Report ACCEPTED (Get-DTVerdict $spec $answer)
+    if ([AppDomain]::CurrentDomain.GetAssemblies().GetName().Name -ccontains 'Answer') {
+        throw 'Verdict loaded executable code'
+    }
+
+    $null = Export-DTModule Answer $answer {
+        axiom assume (P Prop) : P
+        opaque helper (P Prop) (h P) : P = (assume P)
+    }
+    $report = Get-DTVerdict $spec $answer
+    Assert-Report REJECTED $report
+    if ($report -notmatch 'Unpermitted axioms  assume') { throw $report }
+    Assert-Report REJECTED (Get-DTVerdict {
+        axiom assume (P Prop) : P
+        theorem helper (P Prop) : (arr P P)
+    } $answer -AllowedAxioms assume)
+
+    $null = Export-DTModule Arithmetic $base { axiom fake : Prop }
+    Assert-Report REJECTED (Get-DTVerdict $spec $lib)
+    [IO.File]::WriteAllBytes($base, [byte[]](0,1,2))
+    Assert-Report REJECTED (Get-DTVerdict $spec $base)
 } finally {
     [IO.Directory]::Delete($dir, $true)
 }
