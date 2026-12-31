@@ -67,7 +67,7 @@ $results = Invoke-DT {
     check (Type 2)
     check (pi (P Prop) (arr P P))
     check (id _ ys)
-    run (addZero two)
+    check (addZero two)
     run (identity three)
     run (identity ys)
     run (compose identity inc Z)
@@ -79,7 +79,7 @@ $results = Invoke-DT {
 
 $expected = @(
     'Type', '(Type 1)', '(Type 3)', 'Prop', '((Vec Nat) one)'
-    'Refl', '(S (S (S Z)))', '(Cons Z (S (S Z)) Nil)', '(S Z)', '(S (S (S Z)))'
+    '(((Eq Nat) ((add two) Z)) two)', '(S (S (S Z)))', '(Cons Z (S (S Z)) Nil)', '(S Z)', '(S (S (S Z)))'
     '(S (S (S (S Z))))', '(S Z)', '(S Z)'
 )
 if ($results.Count -ne $expected.Count) { throw "Unexpected output count $($results.Count)" }

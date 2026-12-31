@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Evaluation.ps1"
 . "$PSScriptRoot/Kernel.ps1"
 . "$PSScriptRoot/Elaboration.ps1"
+. "$PSScriptRoot/Runtime.ps1"
 
 # Keep the native AST and extents up to elaboration. Never invoke a user block.
 function Read-Commands([ScriptBlockAst] $block) {
@@ -261,6 +262,9 @@ function Invoke-DT([scriptblock] $Program) {
     # Private to this invocation. Local let values shadow this empty environment.
     $site = @{ Current = $Program.Ast.Extent }
     $sites = @{}
+    $code = @{}
+    $entries = [Collections.Generic.List[object]]::new()
+    $erased = New-Node Erased $null
     trap {
         $where = $site.Current
         $file = $where.File ?? '<script>'
@@ -275,8 +279,12 @@ function Invoke-DT([scriptblock] $Program) {
         $command, $name = $line[0].Extent.Text, $line[1]
         if ($command -cin 'check','run' -and $line.Count -eq 2) {
             $checked = Get-Checked (Read-Expression $name $names -Explicit)
-            if ($command -ceq 'check') { (Get-Head $checked.Type).ToString() }
-            else { Invoke-Core $checked.Term $world }
+            if ($command -ceq 'check') { $entries.Add((Get-Head $checked.Type).ToString()) }
+            else {
+                $runtime = ConvertTo-Runtime $checked.Term @{} $checked.Type
+                if ($runtime -eq $erased) { throw 'Use check for a type or proof' }
+                $entries.Add($runtime)
+            }
             continue
         }
         if ($command -cnotin 'type','let' -or $line.Count -lt 4 -or $line[-2].Extent.Text -cne '=') {
@@ -309,6 +317,7 @@ function Invoke-DT([scriptblock] $Program) {
         })
         $names.Add($name, (New-Node Const $symbol))
     }
+    if ($entries.Count) { Invoke-Core $entries $world $code }
 }
 
 Export-ModuleMember -Function Invoke-DT
