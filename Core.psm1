@@ -112,13 +112,16 @@ class Term {
         if ($this.Binds()) {
             $domain = $parts[0].Format($names)
             $names = $names.Clone()
-            $name = $this.Data.Data
-            while ($names.ContainsValue($name)) { $name += "'" }
+            $name = [string]$this.Data.Data
+            if ($name -eq '_' -and $this.Kind -eq 'Pi') { return "(arr $domain $($parts[1].Format($names)))" }
+            if ($name -eq '_') { $name = '$x' }
+            elseif (!$name.StartsWith('$')) { $name = '$' + $name }
+            while ($names.ContainsValue($name)) { $name += '1' }
             $names[$this.Data] = $name
             $body = $parts[1].Format($names)
             switch ($this.Kind) {
-                Pi { return "(pi ($name $domain) $body)" }
-                Lam { return "(fn ($name $domain) => $body)" }
+                Pi { return "(pi (arg $name : $domain) $body)" }
+                Lam { return "(fn (arg $name : $domain) => $body)" }
                 Let { return "(let $name = $domain in $body)" }
             }
         }
@@ -138,7 +141,7 @@ class Term {
                 return $this.Data.Name
             }
         }
-        if ($names['explicit'] -and $this.Kind -eq 'App') {
+        if ($this.Kind -eq 'App') {
             $app = Get-Spine $this
             $parts = @($app.Head) + $app.Arguments
         }
@@ -147,7 +150,10 @@ class Term {
             $op = $this.Data.Induct ? 'fold' : 'match'
             return "($op $($this.Data.Family) $($this.Data.Focus) $($items -join ' '))"
         }
-        if ($this.Kind -eq 'App') { return "($($items -join ' '))" }
+        if ($this.Kind -eq 'App') {
+            if ($items[0] -match '^[($]') { $items[0] = '& ' + $items[0] }
+            return "($($items -join ' '))"
+        }
         return "($($this.Kind) $($items -join ' '))"
     }
 

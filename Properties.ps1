@@ -51,6 +51,13 @@ foreach ($outer in $kinds) {
     }
 }
 
+# The printer must keep nested applications and distinct binders visible.
+$call = New-Application $x @($y, (New-Application $y $x))
+$nested = New-Node Lam $x @($type, (New-Node Lam $y @($type, $call)))
+if ("$nested" -cne '(fn (arg $x : Type) => (fn (arg $x1 : Type) => (& $x $x1 (& $x1 $x))))') {
+    throw "Ambiguous function display $nested"
+}
+
 # Opening before solving and solving before opening must agree.
 $hole = New-Hole @($x)
 $lam = New-Node Lam $x @($type, $hole)

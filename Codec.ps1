@@ -91,7 +91,7 @@ function Read-Term($locals = @()) {
         }
         { $_ -cin 'Lam','Let','Pi' } {
             $label = $reader.ReadString()
-            if ($label -cnotmatch '\A[A-Za-z_][A-Za-z0-9_.]*\z') { throw 'Invalid binder name' }
+            if ($label -cnotmatch '\A\$?[A-Za-z_][A-Za-z0-9_]*\z') { throw 'Invalid binder name' }
             $x = New-Node Var $label
             $domain = Read-Term $locals
             $body = Read-Term (@($x) + $locals)

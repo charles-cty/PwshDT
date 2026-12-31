@@ -103,9 +103,10 @@ function Expand-Intro {
     $pi = Get-Head $target
     if ($n) {
         $binder = Read-Binders Lam @($words[1]) $names
+        if ($binder -is [array]) { throw 'Expected one intro variable' }
         $x = $binder.Variable
     } else {
-        $name = 'h'
+        $name = '$h'
         while ($names[$name]) { $name += '1' }
         $x = $names[$name] = New-Node Var $name
     }
@@ -157,9 +158,9 @@ function Invoke-Step($step) {
         }
         intro { Expand-Intro }
         { $_ -cin 'exact','apply','refine' } {
-            if ($n -ne 1) { throw "Expected $op term" }
+            if (!$n) { throw "Expected $op term" }
             $refining = $op -eq 'refine'
-            $term = Read-Expression $words[1] $names
+            $term = Read-Form $words[1..$n] $names
             if ($term.Kind -eq 'Goal') { return }
             if ($op -eq 'apply') { Expand-Application $term }
             else {

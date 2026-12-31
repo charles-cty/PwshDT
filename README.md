@@ -20,13 +20,13 @@ The built-in `WellFounded` library provides accessibility and well-founded recur
 
 ## Usage
 
-Import the module from the repository root:
+Import the module from the repository root.
 
 ```powershell
 Import-Module ./PwshDT.psm1
 ```
 
-Run the test suite:
+Run the test suite.
 
 ```powershell
 ./Tests.ps1
@@ -34,7 +34,7 @@ Run the test suite:
 
 ## Examples
 
-### Example 1: Functional programming and JIT execution
+### Functional programming and JIT execution
 
 This example uses `Prelude`, implicit parameters, structural recursion, local let-polymorphism, operators, pipelines, and `run`.
 
@@ -44,28 +44,26 @@ Import-Module ./PwshDT.psm1
 Invoke-DT {
     use Prelude
 
-    type Tree (implicit A Type) : Type = {
-        Leaf (x A) : (Tree A)
-        Node (l (Tree A)) (r (Tree A)) : (Tree A)
+    type Tree (implicit $A : Type) : Type = {
+        Leaf (arg $x : $A) : Tree $A
+        Node (arg $l $r : Tree $A) : Tree $A
     }
 
-    let rec mapTree f t = (match t {
-        Leaf x => (Leaf (f x))
-        Node l r => (Node (mapTree f l) (mapTree f r))
-    })
+    let rec mapTree $f $t = match $t {
+        Leaf $x    => Leaf (& $f $x)
+      | Node $l $r => Node (mapTree $f $l) (mapTree $f $r)
+    }
 
-    let dupPair x = (
-        let wrap y = ($x, $y) in ((wrap true), (wrap 2))
-    )
-
-    let sample = (Node (Leaf 1) (Node (Leaf 2) (Leaf 3)))
-    run (mapTree (fn (x Nat) => ($x + $x * 2)) sample)
-    run (@(1, 2, 3) | map (fn (x Nat) => ($x + 1)) | reverse | head)
-    run (dupPair Z)
-}
+    let dupPair $x = let $wrap $y = ($x, $y) in ((& $wrap true), (& $wrap 2))
+    let triple : arr Nat Nat = fn $x => ($x * 3)
+    let sample = Node (Leaf 1) (Node (Leaf 2) (Leaf 3))
+    run mapTree triple sample
+    run (@(1, 2, 3) | map (fn (arg $x : Nat) => ($x + 1)) | reverse | head)
+    run dupPair Z
+} | ForEach-Object { $_.ToString() }
 ```
 
-Output:
+Expected output
 
 ```text
 (Node (Leaf (S (S (S Z)))) (Node (Leaf (S (S (S (S (S (S Z))))))) (Leaf (S (S (S (S (S (S (S (S (S Z))))))))))))
@@ -73,7 +71,7 @@ Output:
 (Pair (Pair Z true) (Pair Z (S (S Z))))
 ```
 
-### Example 2: Dependent types and tactic proofs
+### Dependent types and tactic proofs
 
 This example defines a length-indexed vector `Vec`, writes a total `headVec`, and proves `plus n Z = n` with tactics.
 `check` prints the type of a proof. `run` compiles and executes computational code after erasing proofs and types.
@@ -85,63 +83,65 @@ Invoke-DT {
     use Prelude
     use Logic
 
-    type Vec (implicit A Type) : (arr Nat Type) = {
-        VNil : (Vec A Z)
-        VCons (n Nat) (x A) (xs (Vec A n)) : (Vec A (S n))
+    type Vec (implicit $A : Type) : arr Nat Type = {
+        VNil : Vec $A Z
+        VCons (arg $n : Nat) (arg $x : $A) (arg $xs : Vec $A $n) : Vec $A (S $n)
     }
 
-    let rec plus (x Nat) (y Nat) : Nat = (match x {
-        Z => y
-        S k => (S (plus k y))
-    })
+    let rec plus (arg $x $y : Nat) : Nat = match $x {
+        Z    => $y
+      | S $k => S (plus $k $y)
+    }
 
-    let append (implicit A Type) (implicit m Nat) (implicit n Nat) (xs (Vec A m)) (ys (Vec A n)) : (Vec A (plus m n)) = (
-        fold xs (returns i v => (Vec A (plus i n))) {
-            VNil => ys
-            VCons k x tail ih => (VCons (plus k n) x ih)
+    let append (implicit $A : Type) (implicit $m $n : Nat) (arg $xs : Vec $A $m) (arg $ys : Vec $A $n) : Vec $A (plus $m $n) = (
+        fold $xs (returns $i $v => Vec $A (plus $i $n)) {
+            VNil                   => $ys
+          | VCons $k $x $tail $ih  => VCons (plus $k $n) $x $ih
         }
     )
 
-    let headVec (implicit A Type) (implicit n Nat) (xs (Vec A (S n))) : A = (
-        match xs { VCons k x tail => x }
-    )
-
-    let congS (x Nat) (y Nat) (e (Eq Nat x y)) : (Eq Nat (S x) (S y)) = {
-        cases e { Refl => { rfl } }
+    let headVec (implicit $A : Type) (implicit $n : Nat) (arg $xs : Vec $A (S $n)) : $A = match $xs {
+        VCons $k $x $tail => $x
     }
-    let plusZero (n Nat) : (Eq Nat (plus n Z) n) = {
-        induction n {
-            Z => { rfl }
-            S k ih => { apply congS; assumption }
+
+    let congS (arg $x $y : Nat) (arg $e : Eq Nat $x $y) : Eq Nat (S $x) (S $y) = {
+        cases $e { Refl => { rfl } }
+    }
+    let plusZero (arg $n : Nat) : Eq Nat (plus $n Z) $n = {
+        induction $n {
+            Z        => { rfl }
+          | S $k $ih => { apply congS; assumption }
         }
     }
 
-    let v1 = (VCons Z 1 VNil)
-    let v2 = (VCons 1 2 (VCons Z 3 VNil))
-    let v12 = (append v1 v2)
+    let v1 = VCons Z 1 VNil
+    let v2 = VCons 1 2 (VCons Z 3 VNil)
+    let v12 = append v1 v2
 
-    check (plusZero 3)
-    run (headVec v12)
-}
+    check plusZero 3
+    run headVec v12
+} | ForEach-Object { $_.ToString() }
 ```
 
-Output:
+Expected output
 
 ```text
-(((Eq Nat) ((plus (S (S (S Z)))) Z)) (S (S (S Z))))
+(Eq Nat (plus (S (S (S Z))) Z) (S (S (S Z))))
 (S Z)
 ```
 
-## Syntax Notes
+## Syntax notes
 
-- Do not use `$` in binders or pattern variables, such as `let f x = ...` or `fn (x Nat) => ...`.
-- In normal calls like `(f x)` or `(S x)`, `$` is optional.
-- In operator expressions and comma/array literals like `($x + 1)` or `($x, $y)`, variables require `$`.
-- Constructor names share a flat namespace. `Prelude` already defines `Nil` and `Cons` for `List`.
-- Use `check` for types and proofs. Use `run` for runtime values.
-- Treat runtime values as read-only. The host can access the `Fields` array directly. Changing an element can affect other results that share the same node.
-- Built-in libraries are `use Prelude`, `use Logic`, and `use WellFounded`.
-- `Get-DTVerdict` checks a proof script against a specification and reports required axioms.
+- Use bare names for global definitions, constructors and universe levels. Use `$` for all local names, including type parameters, pattern variables and proof hypotheses. PwshDT reads the syntax of the block. It does not read PowerShell variable values.
+- Write `$x` for an inferred parameter, `(arg $x $y : Nat)` for typed parameters and `(implicit $A : Type)` for a leading implicit parameter. When you specify a result type, give each parameter a type. You can also write the full signature before a lambda, as in `let triple : arr Nat Nat = fn $x => ($x * 3)`.
+- Use `arr A B` for a function type and `pi (arg $x : A) (B $x)` for a dependent function type. With Prelude, use `the` to specify an expression's type, as in `run the (List Nat) Nil`.
+- Application associates to the left. Write `run add 1 2` or `exact f $x`. Group nested calls with parentheses. Use `(& $f $x)` when a local function starts a parenthesized call.
+- Use parentheses for operators and pipelines, as in `($x + 1)` and `($xs | reverse | head)`. Write pairs as `($x, $y)` and lists as `@($x, $y)`.
+- Write the first branch after `{` and separate further branches with `|`, a newline or a semicolon. This applies to `match`, `fold`, `cases` and `induction`. Use `_` as a wildcard. Use `case` for a variable-led pattern or multiple columns, as in `match $x,$y { case Z Z => true | case _ _ => false }`.
+- In proofs, write `intro $h` and `exact $h`. Use `attempt { ... }` to continue if a tactic fails. Goal patterns use `?A` for captures and `(arg $h : ?A)` for hypotheses. Use literal local names such as `'$h'` as keys in `New-DTTactic -Bindings`.
+- Constructor names share a flat namespace. Prelude defines `Nil` and `Cons` for `List`.
+- Use `check` for types and proofs. Use `run` for runtime values. Treat the host-visible `Fields` array as read-only because results can share nodes.
+- Rebuild exported modules with `Export-DTModule` for the `PwshDT/2` format.
 
 ## Module Layout
 
@@ -151,5 +151,5 @@ Output:
 - `Emit.psm1` - Erasure and .NET IL code generation
 - `Prelude.ps1`, `Logic.ps1` - Standard data types, equality, quotients, and classical logic
 - `Verdict.ps1` - Proof verification and axiom auditing (`Get-DTVerdict`)
-- `PwshDT.psm1` - Parser and public exports (`Invoke-DT`, `Get-DTVerdict`, `New-DTTactic`)
-- `Tests.ps1`, `Properties.ps1`, `Induction.ps1`, `ML.ps1`, `TacticTests.ps1`, `Comparator.ps1` - Tests
+- `PwshDT.psm1` - Parser and public exports (`Invoke-DT`, `Get-DTVerdict`, `New-DTTactic`, `Export-DTModule`)
+- `Tests.ps1`, `Properties.ps1`, `Induction.ps1`, `ML.ps1`, `TacticTests.ps1`, `Comparator.ps1`, `ModuleTests.ps1` - Tests

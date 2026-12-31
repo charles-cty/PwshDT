@@ -24,8 +24,7 @@ function New-Registry($libraries) {
 
 function Read-Quotation($block, $globals = $null) {
     $quote = [Tactic]::new(@(Read-Steps $block))
-    # Capture the module namespace. A local introduced inside the
-    # quotation can still shadow a declaration of the same name.
+    # Keep global references in the namespace of the defining module.
     if ($null -ne $globals) {
         $quote.Steps = @(@{ Op = 'Bind'; Values = $globals; Steps = $quote.Steps; Global = $true })
     }
@@ -40,8 +39,9 @@ function New-DTTactic([scriptblock] $Script, [hashtable] $Bindings = @{}, [scrip
     if (!$Bindings.psbase.Count -and !$Then) { return Read-Quotation $Script.Ast }
     $steps = @(Read-Steps $Script.Ast)
     if ($Bindings.psbase.Count) {
-        foreach ($term in $Bindings.psbase.Values) {
-            if ($term -isnot [Term]) { throw 'Expected DT terms as bindings' }
+        foreach ($key in $Bindings.psbase.Keys) {
+            Assert-Local $key
+            if ($Bindings[$key] -isnot [Term]) { throw 'Expected DT terms as bindings' }
         }
         $steps = @(@{ Op = 'Bind'; Values = $Bindings.Clone(); Steps = $steps })
     }
@@ -133,19 +133,16 @@ function Read-Rules {
         throw "Expected $op goal and a block"
     }
     $readingPattern = $true
-    foreach ($row in @(Read-Commands $words[2].ScriptBlock)) {
+    foreach ($row in @(Read-Commands $words[2].ScriptBlock -Branches)) {
         if ($row.Count -lt 5 -or $row[0].Extent.Text -cne 'case' -or $row[-4].Extent.Text -cne 'proves' -or
             $row[-2].Extent.Text -cne '=>' -or $row[-1] -isnot [ScriptBlockExpressionAst]) {
             throw 'Expected case hypotheses proves target => block'
         }
         $bindings = [hashtable]::new([StringComparer]::Ordinal)
         if (!(Test-Pattern (Read-Expression $row[-3] $names) $target $bindings)) { continue }
-        $tests = @(for ($i = 1; $i -lt $row.Count - 4; $i++) {
-            if ($row[$i] -isnot [ParenExpressionAst]) { throw 'Expected (name pattern)' }
-            $pair = Read-Words $row[$i].Pipeline
-            if ($pair.Count -ne 2) { throw 'Expected (name pattern)' }
-            Assert-Name $pair[0].Extent.Text
-            @{ Name = $pair[0].Extent.Text; Pattern = Read-Expression $pair[1] $names }
+        $patterns = @($row | Select-Object -Skip 1 -First ($row.Count - 5))
+        $tests = @(foreach ($hyp in Read-Binders Pi $patterns $names.Clone()) {
+            @{ Name = $hyp.Variable.Data; Pattern = $hyp.Domain }
         })
         $body = @(Read-Steps $row[-1].ScriptBlock)
         if ($op -eq 'lazymatch') { $body = @(@{ Op = 'Cut'; Depth = $choices.Count }) + $body }

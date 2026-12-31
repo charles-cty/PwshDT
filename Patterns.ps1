@@ -2,16 +2,18 @@
 # Variables are aliases for the matched field. A wildcard adds no test.
 function Add-Pattern($row, $value, $words) {
     $name = $words[0].Extent.Text
-    $ref = $row.Names[$name]
-    if ($ref -and $ref.Kind -eq 'Const' -and $world[$ref.Data].Kind -eq 'Ctor') {
-        $row.Tests.Add($value, $words)
-    } elseif ($words.Count -ne 1) { throw "Unknown constructor $name" }
-    elseif ($name -ne '_') {
-        Assert-Name $name
+    $site.Current = $words[0].Extent
+    if ($words.Count -eq 1 -and $name -eq '_') { return }
+    if ($words.Count -eq 1 -and $name.StartsWith('$')) {
+        Assert-Local $name
         if ($row.Bound.ContainsKey($name)) { throw "Duplicate pattern variable $name" }
         $row.Bound[$name] = $true
         $row.Names[$name] = $value
+        return
     }
+    $ref = $row.Names[$name]
+    if (!$ref -or $ref.Kind -ne 'Const' -or $world[$ref.Data].Kind -ne 'Ctor') { throw "Unknown constructor $name" }
+    $row.Tests.Add($value, $words)
 }
 
 function Add-Columns($row, $values, $patterns) {
@@ -25,15 +27,15 @@ function Add-Columns($row, $values, $patterns) {
 
 function Read-Rows($arms, $columns, $names) {
     foreach ($arm in $arms) {
-        if ($arm.Count -lt 3 -or $arm[-2].Extent.Text -cne '=>') { throw 'Expected pattern => body' }
+        $arrow = Find-Separator $arm '=>' 1
         $row = @{
             Source = @{ Used = $false; Tag = $arm[0].Extent.Text }
             Names = $names.Clone()
             Bound = [hashtable]::new([StringComparer]::Ordinal)
             Tests = [ordered]@{}
-            Body = $arm[-1]
+            Body = $arm[($arrow + 1)..($arm.Count - 1)]
         }
-        $patterns = $arm[0..($arm.Count - 3)]
+        $patterns = $arm[0..($arrow - 1)]
         if ($patterns[0].Extent.Text -ceq 'case') {
             Add-Columns $row $columns @($patterns | Select-Object -Skip 1)
         } elseif ($columns.Count -gt 1) { Add-Columns $row $columns $patterns }
@@ -118,7 +120,7 @@ function Get-PatternArms($surface, $column, $plan) {
             $selected[1].Specific) { throw "Expected branch $tag only once" }
         if (!$first.Tests.Count) {
             $first.Source.Used = $true
-            $body = Read-Expression $first.Body $first.Names
+            $body = Read-Form $first.Body $first.Names
         } else {
             $inner = $surface.Clone()
             $inner.Rows = $selected

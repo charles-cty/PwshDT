@@ -89,7 +89,7 @@ function Import-Unit($name, $destination, $expected = $null, $file = $null) {
 }
 
 function Read-Unit($refs) {
-    if ($reader.ReadString() -cne 'PwshDT/1') { throw 'Unsupported module format' }
+    if ($reader.ReadString() -cne 'PwshDT/2') { throw 'Unsupported module format' }
     $id = Read-Identifier
     if ($name -and $id -cne $name) { throw "Expected module $name, got $id" }
     $count = $reader.ReadUInt16()
@@ -147,7 +147,7 @@ function Export-DTModule {
     }
     $null = Read-Program $Program $world -mode Module
     $writer = [IO.BinaryWriter]::new([IO.MemoryStream]::new())
-    $writer.Write('PwshDT/1')
+    $writer.Write('PwshDT/2')
     $writer.Write($Name)
     $writer.Write([uint16]$units.Loaded.psbase.Count)
     $imports = @{}
