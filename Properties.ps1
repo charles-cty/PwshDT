@@ -94,3 +94,20 @@ $ctors = @(
 Assert-Failure 'strictly positive' { Complete-Block @(@{ Family = $family; Constructors = $ctors }) }
 if ($world.Count -ne 1) { throw 'A failed block exposed a constructor' }
 Assert-Failure 'Cannot eliminate' { Get-Elimination $family }
+
+# Undo a link that changed depth, universe and permitted locals.
+$trail = [Collections.Generic.Stack[object]]::new()
+$a = New-Hole @($x)
+$a.Data.Small = $true
+$b = New-Hole @($y) $true 2
+Resolve-Equation $a $b
+$checkpoint = $trail.Count
+$bindings = @{}
+Add-Binding $bindings $x $a
+Undo-Search $checkpoint
+if (!$a.Data.Solution -or $bindings.Count) { throw 'Wrong checkpoint' }
+Undo-Search 0
+if ($a.Data.Solution -or $b.Data.Solution -or $b.Data.Depth -ne 2 -or $b.Data.Small) {
+    throw 'A failed branch constrained a shared hole'
+}
+Resolve-Equation $b $y

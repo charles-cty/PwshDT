@@ -7,11 +7,32 @@ function New-Hole([Term[]] $locals, [bool] $general = $false, $depth = $letDepth
     New-Node Meta $cell $locals
 }
 
+# Only proof search installs a trail. Terms can share a hole across
+# several goals, so restore the cell itself, including scope restrictions.
+$trail = $null
+function Set-Hole($cell, $field, $value) {
+    if ($null -ne $trail) { $trail.Push(@{ Cell = $cell; Field = $field; Old = $cell.$field }) }
+    $cell.$field = $value
+}
+
+function Add-Binding($table, $key, $value) {
+    if ($null -ne $trail) { $trail.Push(@{ Table = $table; Key = $key }) }
+    $table.Add($key, $value)
+}
+
+function Undo-Search($mark) {
+    while ($trail.Count -gt $mark) {
+        $edit = $trail.Pop()
+        if ($edit['Table']) { $edit.Table.Remove($edit.Key) }
+        else { $edit.Cell.($edit.Field) = $edit.Old }
+    }
+}
+
 function Assert-Scope($term, $hole, $allowed) {
     if ($term.Kind -eq 'Var' -and !$allowed[$term]) { throw "Variable $term escapes its scope" }
     if ($term.Kind -eq 'Meta') {
         if ($term.Data -eq $hole.Data) { throw 'Occurs check failed' }
-        $term.Data.Depth = [Math]::Min($term.Data.Depth, $hole.Data.Depth)
+        if ($term.Data.Depth -gt $hole.Data.Depth) { Set-Hole $term.Data Depth $hole.Data.Depth }
         # Restrict a linked hole to the common context. In particular,
         # sibling binders at the same depth are different variables.
         $keep = @()
@@ -19,7 +40,7 @@ function Assert-Scope($term, $hole, $allowed) {
             if ($allowed[$term.Kids[$i]]) { $keep += $term.Data.Locals[$i] }
         }
         if ($keep.Length -lt $term.Kids.Length) {
-            $term.Data.Solution = New-Hole $keep $term.Data.General $term.Data.Depth
+            Set-Hole $term.Data Solution (New-Hole $keep $term.Data.General $term.Data.Depth)
             $term.Data.Solution.Data.Small = $term.Data.Small
         }
         return
@@ -52,10 +73,10 @@ function Resolve-Equation($left, $right) {
         $var = $left.Kids[$i]
         if ($var.Kind -eq 'Var') { $inverse[$var] = $left.Data.Locals[$i] }
     }
-    if ($right.Kind -eq 'Meta' -and $left.Data.Small) { $right.Data.Small = $true }
+    if ($right.Kind -eq 'Meta' -and $left.Data.Small) { Set-Hole $right.Data Small $true }
     $solution = $right.Copy(@{}, $false)
     Assert-Scope $solution $left $inverse
-    $left.Data.Solution = $solution.Copy($inverse, $false)
+    Set-Hole $left.Data Solution ($solution.Copy($inverse, $false))
 }
 
 # Solve a family applied to distinct bound variables by abstraction.
@@ -285,7 +306,7 @@ function Expand-Term($term, $scope, $goal = $null) {
         }
         Let {
             $value = Expand-Binding $parts[0] $scope
-            if ($value.Levels.Length) { $schemes[$term.Data] = $value }
+            if ($value.Levels.Length) { Add-Binding $schemes $term.Data $value }
             $locals = Add-Local $scope $term.Data $value.Type
             $definitions = Add-Local $definitions $term.Data (Get-Value $value.Term)
             $body = Expand-Term $parts[1] $locals $goal
@@ -319,8 +340,8 @@ function Expand-Binding($term, $scope) {
         $n = $value.Levels.Length + 1
         $var = New-Node Var "T$n"
         $level = if ($cell.Small) { 1L } else { New-Level param "u$n" }
-        $outer[$var] = New-Node Sort $level
-        $cell.Solution = $var
+        Add-Binding $outer $var (New-Node Sort $level)
+        Set-Hole $cell Solution $var
         $value.Levels = @($level) + $value.Levels
         $value.Term = New-Node Lam $var @($outer[$var], $value.Term)
         $value.Type = New-Node Pi $var @($outer[$var], $value.Type)
