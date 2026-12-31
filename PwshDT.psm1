@@ -62,7 +62,7 @@ function Read-Words($pipeline, [switch] $Tactic) {
 
 function Assert-Name($name) {
     if ($name -cnotmatch '\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*\z' -or
-        $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','refine','fold','returns') {
+        $name -cin 'Prop','Type','Sort','at','fn','pi','arr','let','match','fold','returns','attempt') {
         throw "Invalid name $name"
     }
 }

@@ -15,9 +15,9 @@ Invoke-DT {
         solve { exact h }
     }
     let steps : (arr P P) = {
-        & try { intro; fail }
+        attempt { intro; fail }
         repeat { intro x }
-        repeat { & try { fail } }
+        repeat { attempt { fail } }
         focus { exact x }
     }
 }
@@ -29,7 +29,7 @@ Assert-Rejected 'Type mismatch' {
 }
 Assert-Rejected 'Unknown tactic' { let bad : Prop = { first { typo } { exact Prop } } }
 Assert-Rejected 'Unsolved goal' { let bad (P Prop) : (arr P P) = { intro h } }
-Assert-Rejected 'No progress' { let bad : Prop = { progress { & try { fail } } } }
+Assert-Rejected 'No progress' { let bad : Prop = { progress { attempt { fail } } } }
 
 Invoke-DT {
     type Both (P Prop) (Q Prop) : Prop = { Pair (x P) (y Q) : (Both P Q) }

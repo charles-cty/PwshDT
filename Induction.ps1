@@ -75,7 +75,7 @@ $values = Invoke-DT {
     }
     let tail (A Type) (n N) (v (Vec A (S n))) : (Vec A n) = (match v { Cons k x xs => xs })
     let cast (x N) (y N) (e (Eq N x y)) (P (arr N Type)) (p (P x)) : (P y) = (
-        refine e { Refl => p }
+        match e { Refl => p }
     )
     type Void : Prop = {}
     let ne (p (Eq N Z (S Z))) : Void = (match p {})

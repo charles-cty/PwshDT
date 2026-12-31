@@ -62,8 +62,8 @@ function Invoke-Control($op, $goals) {
     $body = $blocks[0].Steps
     switch ($op) {
         { $_ -in 'choose','first','once' } { return Start-Choice $blocks ($op -ne 'choose') }
-        { $_ -in 'try','repeat','progress' } {
-            if ($op -ne 'try') { $body += @{ Op = 'Progress'; Before = $goals } }
+        { $_ -in 'attempt','repeat','progress' } {
+            if ($op -ne 'attempt') { $body += @{ Op = 'Progress'; Before = $goals } }
             if ($op -eq 'progress') { $state.Work = $body + $state.Work; return }
             if ($op -eq 'repeat') {
                 $body += @{ Op = 'Cut'; Depth = $choices.Count }, $step
@@ -129,7 +129,7 @@ function Invoke-Step($step) {
     $op = $step['Action'] ?? $site.Current.Text
     $n = $words.Count - 1
     $goals = $state.Goals
-    if ($op -cin 'first','choose','once','try','repeat','progress','focus','solve','all_goals') {
+    if ($op -cin 'first','choose','once','attempt','repeat','progress','focus','solve','all_goals') {
         return Invoke-Control $op $goals
     }
     if (!$goals.Count) { throw [ProofFailure]::new('No goals') }
